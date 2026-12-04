@@ -41,6 +41,13 @@ func Load(ctx context.Context, db *store.Store, s settings.Settings, home string
 		Home:      home,
 		Random:    random,
 	}
+	// Indexing the clipboard history is the slowest part of the load:
+	// index it while the other tables load.
+	entries, clipErr := db.ClipboardHistory(ctx)
+	clips := make(chan *clipboard.History, 1)
+	if clipErr == nil {
+		go func() { clips <- clipboard.NewHistory(entries) }()
+	}
 	history, err := calculations(ctx, db)
 	if load("calculator history", err) {
 		snapshot.Calculations = history
@@ -60,9 +67,7 @@ func Load(ctx context.Context, db *store.Store, s settings.Settings, home string
 	if hotkeys, err := db.Hotkeys(ctx); load("hotkeys", err) {
 		snapshot.Hotkeys = search.NewHotkeys(hotkeys)
 	}
-	if entries, err := db.ClipboardHistory(ctx); load("clipboard history", err) {
-		snapshot.Clipboard = clipboard.NewHistory(entries)
-	}
+	clipsLoaded := load("clipboard history", clipErr)
 	if items, err := db.Library(ctx); load("snippets", err) {
 		snapshot.Library = library.NewIndex(items)
 	}
@@ -76,6 +81,9 @@ func Load(ctx context.Context, db *store.Store, s settings.Settings, home string
 	}
 	if w, ok := loadCached[weather.Weather](ctx, db.Weather, "the weather", load); ok {
 		snapshot.Weather = &w
+	}
+	if clipsLoaded {
+		snapshot.Clipboard = <-clips
 	}
 	return snapshot, warnings
 }

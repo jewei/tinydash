@@ -24,9 +24,34 @@ func (b *backend) Widgets(done func(launcher.Widgets)) {
 		// end for Up Next, and the weather's update time all follow it.
 		// Each loader takes it, and puts now in it.
 		zone, now := platform.LocalZone(), time.Now()
-		w := loadWidgets(s, a.home, now, zone, platform.DiskSpace, a.engine.Note, a.desktop.clip.Text)
+		var upNextCh chan *launcher.UpNext
 		if s.ShowUpNext {
-			w.UpNext = loadUpNext(s, now, zone, platform.ReadUpNext)
+			upNextCh = make(chan *launcher.UpNext, 1)
+			go func() {
+				upNextCh <- loadUpNext(s, now, zone, platform.ReadUpNext)
+			}()
+		}
+		// macOS takes milliseconds to count the disk's free space: read it
+		// while the other widgets load.
+		diskSpace := platform.DiskSpace
+		if s.ShowDiskSpace {
+			type volume struct {
+				v   platform.Volume
+				err error
+			}
+			diskCh := make(chan volume, 1)
+			go func() {
+				v, err := platform.DiskSpace(a.home)
+				diskCh <- volume{v, err}
+			}()
+			diskSpace = func(string) (platform.Volume, error) {
+				d := <-diskCh
+				return d.v, d.err
+			}
+		}
+		w := loadWidgets(s, a.home, now, zone, diskSpace, a.engine.Note, a.desktop.clip.Text)
+		if upNextCh != nil {
+			w.UpNext = <-upNextCh
 		}
 		if s.ShowWeather {
 			w.Weather = weatherCard(s, snapshot.Weather, a.weather.failureFor(s.WeatherCity), zone)

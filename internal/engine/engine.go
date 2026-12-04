@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jewei/tinydash/internal/search"
+	"github.com/jewei/tinydash/internal/settings"
 	"github.com/jewei/tinydash/internal/store"
 )
 
@@ -73,6 +74,11 @@ func (e *Engine) Snapshot(now time.Time) *search.Snapshot {
 	s := *e.current.Load()
 	s.Now = now
 	return &s
+}
+
+// Settings returns the current settings without copying the full snapshot.
+func (e *Engine) Settings() settings.Settings {
+	return e.current.Load().Settings
 }
 
 // Change queues a change and returns where its result arrives. The main
