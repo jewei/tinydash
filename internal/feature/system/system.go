@@ -68,16 +68,40 @@ var commands = []command{
 	{"quit-tinydash", "Quit TinyDash", "Stop TinyDash until you open it again", []string{"exit"}, core.SymbolQuit, core.Quit{}, ""},
 }
 
+var commandMasks = func() []uint64 {
+	out := make([]uint64, len(commands))
+	for i := range commands {
+		m := match.CharMask(commands[i].name)
+		for _, a := range commands[i].aliases {
+			m |= match.CharMask(a)
+		}
+		out[i] = m
+	}
+	return out
+}()
+
+var commandIDs = func() []core.ID {
+	out := make([]core.ID, len(commands))
+	for i := range commands {
+		out[i] = core.SourceSystem.ID(commands[i].key)
+	}
+	return out
+}()
+
 // Search scores every command whose name or alias matches, in list order.
 func Search(m *match.Matcher, ctx Context) []core.Scored {
+	qMask := m.CharMask()
 	var out []core.Scored
 	for i := range commands {
+		if commandMasks[i]&qMask != qMask {
+			continue
+		}
 		c := &commands[i]
 		if !ctx.offers(c) {
 			continue
 		}
 		if score, ok := m.Best(c.name, c.aliases...); ok {
-			out = append(out, core.Scored{Score: score + ctx.boost(core.SourceSystem.ID(c.key)), Result: result(c, ctx)})
+			out = append(out, core.Scored{Score: score + ctx.boost(commandIDs[i]), Result: result(c, ctx)})
 		}
 	}
 	return out
@@ -111,13 +135,16 @@ func result(c *command, ctx Context) core.Result {
 	if pinned {
 		pin = core.Do("Unpin", core.Unpin{ID: id})
 	}
+	actions := make([]core.ResultAction, 2, 5)
+	actions[0] = core.ResultAction{Label: c.name, Action: c.action, Confirm: c.confirm}
+	actions[1] = pin
 	return core.Result{
 		ID:       id,
 		Kind:     core.KindSystem,
 		Title:    c.name,
 		Subtitle: c.description,
 		Icon:     core.SymbolIcon(c.symbol),
-		Actions:  []core.ResultAction{{Label: c.name, Action: c.action, Confirm: c.confirm}, pin},
+		Actions:  actions,
 		Pinned:   pinned,
 	}
 }

@@ -31,7 +31,12 @@ func (c Context) pinned(id core.ID) bool { return c.Personal != nil && c.Persona
 
 // Index is the saved items: snippets first, then quicklinks, each by name.
 type Index struct {
-	items []Item
+	items             []Item
+	ids               []core.ID
+	masks             []uint64
+	byID              map[int64]int
+	byQueryKeyword    map[string]int
+	hasQueryFallbacks bool
 }
 
 // NewIndex puts names and keywords into NFC, also for items saved before
@@ -39,14 +44,48 @@ type Index struct {
 func NewIndex(items []Item) *Index {
 	sorted := make([]Item, len(items))
 	for i, it := range items {
-		it.Name = norm.NFC.String(it.Name)
-		it.Keyword = norm.NFC.String(it.Keyword)
+		if !match.IsASCII(it.Name) {
+			it.Name = norm.NFC.String(it.Name)
+		}
+		if !match.IsASCII(it.Keyword) {
+			it.Keyword = norm.NFC.String(it.Keyword)
+		}
 		sorted[i] = it
 	}
 	slices.SortStableFunc(sorted, func(a, b Item) int {
 		return cmp.Or(cmp.Compare(rank(a.Kind), rank(b.Kind)), cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)))
 	})
-	return &Index{sorted}
+	n := len(sorted)
+	x := &Index{
+		items: sorted,
+		ids:   make([]core.ID, n),
+		masks: make([]uint64, n),
+		byID:  make(map[int64]int, n),
+	}
+	for i := range sorted {
+		it := &sorted[i]
+		x.ids[i] = it.resultID()
+		m := match.CharMask(it.Name)
+		if it.Keyword != "" {
+			m |= match.CharMask(it.Keyword)
+		}
+		x.masks[i] = m
+		if _, exists := x.byID[it.ID]; !exists {
+			x.byID[it.ID] = i
+		}
+		if it.TakesQuery() {
+			if x.byQueryKeyword == nil {
+				x.byQueryKeyword = map[string]int{}
+			}
+			if _, exists := x.byQueryKeyword[it.Keyword]; !exists {
+				x.byQueryKeyword[it.Keyword] = i
+			}
+		}
+		if it.Kind == KindQuicklink && strings.Contains(it.Text, "{query}") {
+			x.hasQueryFallbacks = true
+		}
+	}
+	return x
 }
 
 func rank(k Kind) int {
@@ -61,8 +100,8 @@ func (x *Index) Items() []Item { return x.items }
 
 // Find is the saved item with this ID.
 func (x *Index) Find(id int64) (Item, bool) {
-	i := slices.IndexFunc(x.items, func(it Item) bool { return it.ID == id })
-	if i < 0 {
+	i, ok := x.byID[id]
+	if !ok {
 		return Item{}, false
 	}
 	return x.items[i], true
@@ -95,18 +134,28 @@ func (x *Index) CheckKeyword(it Item) error {
 // Search ranks the items whose name or keyword matches; the best limit
 // come first.
 func (x *Index) Search(m *match.Matcher, ctx Context, limit int) []core.Scored {
-	var hits []match.Hit[*Item]
+	if limit <= 0 || len(x.items) == 0 {
+		return nil
+	}
+	qMask := m.CharMask()
+	tk := match.NewTopK[*Item](limit)
 	for i := range x.items {
-		it := &x.items[i]
-		var keyword []string
-		if it.Keyword != "" {
-			keyword = []string{it.Keyword}
+		if x.masks[i]&qMask != qMask {
+			continue
 		}
-		if score, ok := m.Best(it.Name, keyword...); ok {
-			hits = append(hits, match.Hit[*Item]{Score: score + ctx.boost(it.resultID()), Item: it})
+		it := &x.items[i]
+		var score uint32
+		var ok bool
+		if it.Keyword != "" {
+			score, ok = m.Best(it.Name, it.Keyword)
+		} else {
+			score, ok = m.Name(it.Name)
+		}
+		if ok {
+			tk.Push(score+ctx.boost(x.ids[i]), it)
 		}
 	}
-	top := match.Top(hits, limit)
+	top := tk.Finish()
 	out := make([]core.Scored, len(top))
 	for i, hit := range top {
 		out[i] = core.Scored{Score: hit.Score, Result: result(hit.Item, "", ctx)}
@@ -135,6 +184,9 @@ func (x *Index) Get(id int64, ctx Context) (core.Result, bool) {
 // Fallbacks are the quicklinks with {query} that can open the whole query,
 // most used first, for the end of an All search.
 func (x *Index) Fallbacks(query string, ctx Context, now time.Time, home string) []core.Result {
+	if !x.hasQueryFallbacks {
+		return nil
+	}
 	var links []*Item
 	for i := range x.items {
 		it := &x.items[i]
@@ -157,15 +209,16 @@ func (x *Index) Fallbacks(query string, ctx Context, now time.Time, home string)
 // KeywordAnswer runs `keyword text` for a quicklink, or a snippet with
 // {query}, whose keyword is the first word.
 func (x *Index) KeywordAnswer(query string) (core.Result, bool) {
+	if len(x.byQueryKeyword) == 0 {
+		return core.Result{}, false
+	}
 	at := strings.IndexFunc(query, unicode.IsSpace)
 	if at < 0 {
 		return core.Result{}, false
 	}
 	keyword, text := match.Normalize(query[:at]), strings.TrimSpace(query[at:])
-	for i := range x.items {
-		if it := &x.items[i]; it.TakesQuery() && it.Keyword == keyword {
-			return answer(it, text), true
-		}
+	if i, ok := x.byQueryKeyword[keyword]; ok {
+		return answer(&x.items[i], text), true
 	}
 	return core.Result{}, false
 }
