@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/ebitengine/purego/objc"
 )
@@ -46,12 +47,7 @@ func InstalledApps() (apps []App, ok bool) {
 // Rust app did, so pins and aliases made there stay. read reads a bundle's
 // Info.plist.
 func discoverApps(folders []string, finder string, read func(bundle string) map[string]any) []App {
-	var apps []App
-	add := func(bundle string) {
-		if app, ok := bundleApp(bundle, read(bundle)); ok {
-			apps = append(apps, app)
-		}
-	}
+	var bundles []string
 	for _, folder := range folders {
 		// The trailing separator follows a folder that is a symbolic link,
 		// as the Rust app's walk did; the paths below it keep the folder's
@@ -74,12 +70,12 @@ func discoverApps(folders []string, finder string, read func(bundle string) map[
 				}
 			case strings.HasSuffix(strings.ToLower(name), ".app"):
 				if d.IsDir() {
-					add(path)
+					bundles = append(bundles, path)
 					return filepath.SkipDir
 				}
 				if d.Type()&fs.ModeSymlink != 0 {
 					if target, err := filepath.EvalSymlinks(path); err == nil {
-						add(target)
+						bundles = append(bundles, target)
 					}
 				}
 			case d.IsDir() && depth >= appDepth:
@@ -88,7 +84,39 @@ func discoverApps(folders []string, finder string, read func(bundle string) map[
 			return nil
 		})
 	}
-	add(finder)
+	bundles = append(bundles, finder)
+
+	infos := make([]map[string]any, len(bundles))
+	workers := min(runtime.GOMAXPROCS(0), len(bundles))
+	if workers <= 1 {
+		for i, b := range bundles {
+			infos[i] = read(b)
+		}
+	} else {
+		var wg sync.WaitGroup
+		ch := make(chan int, len(bundles))
+		for i := range bundles {
+			ch <- i
+		}
+		close(ch)
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for i := range ch {
+					infos[i] = read(bundles[i])
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	apps := make([]App, 0, len(bundles))
+	for i, b := range bundles {
+		if app, ok := bundleApp(b, infos[i]); ok {
+			apps = append(apps, app)
+		}
+	}
 	return apps
 }
 
@@ -121,41 +149,77 @@ func bundleApp(path string, info map[string]any) (App, bool) {
 	return app, true
 }
 
-// readInfo reads the infoKeys of a bundle's Info.plist, XML or binary,
-// through Foundation. It is nil when the file cannot be read.
-func readInfo(bundle string) map[string]any {
+type plistObjC struct {
+	ok          bool
+	yes, no     objc.ID
+	clsPool     objc.Class
+	clsURL      objc.Class
+	clsDict     objc.Class
+	clsString   objc.Class
+	selNew      objc.SEL
+	selDrain    objc.SEL
+	selFileURL  objc.SEL
+	selDictURL  objc.SEL
+	selObjKey   objc.SEL
+	selIsKindOf objc.SEL
+}
+
+var plistBridge = sync.OnceValue(func() plistObjC {
 	if _, err := foundation(); err != nil {
-		return nil
+		return plistObjC{}
 	}
 	yes, err := constant("kCFBooleanTrue")
 	if err != nil {
-		return nil
+		return plistObjC{}
 	}
 	no, err := constant("kCFBooleanFalse")
 	if err != nil {
+		return plistObjC{}
+	}
+	return plistObjC{
+		ok:          true,
+		yes:         yes,
+		no:          no,
+		clsPool:     objc.GetClass("NSAutoreleasePool"),
+		clsURL:      objc.GetClass("NSURL"),
+		clsDict:     objc.GetClass("NSDictionary"),
+		clsString:   objc.GetClass("NSString"),
+		selNew:      objc.RegisterName("new"),
+		selDrain:    objc.RegisterName("drain"),
+		selFileURL:  objc.RegisterName("fileURLWithPath:"),
+		selDictURL:  objc.RegisterName("dictionaryWithContentsOfURL:error:"),
+		selObjKey:   objc.RegisterName("objectForKey:"),
+		selIsKindOf: objc.RegisterName("isKindOfClass:"),
+	}
+})
+
+// readInfo reads the infoKeys of a bundle's Info.plist, XML or binary,
+// through Foundation. It is nil when the file cannot be read.
+func readInfo(bundle string) map[string]any {
+	b := plistBridge()
+	if !b.ok {
 		return nil
 	}
 	// An autorelease pool belongs to the thread that made it.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	pool := objc.ID(objc.GetClass("NSAutoreleasePool")).Send(objc.RegisterName("new"))
-	defer pool.Send(objc.RegisterName("drain"))
-	url := objc.ID(objc.GetClass("NSURL")).Send(objc.RegisterName("fileURLWithPath:"), nsString(filepath.Join(bundle, "Contents", "Info.plist")))
-	dictionary := objc.ID(objc.GetClass("NSDictionary")).Send(objc.RegisterName("dictionaryWithContentsOfURL:error:"), url, uintptr(0))
+	pool := objc.ID(b.clsPool).Send(b.selNew)
+	defer pool.Send(b.selDrain)
+	url := objc.ID(b.clsURL).Send(b.selFileURL, nsString(filepath.Join(bundle, "Contents", "Info.plist")))
+	dictionary := objc.ID(b.clsDict).Send(b.selDictURL, url, uintptr(0))
 	if dictionary == 0 {
 		return nil
 	}
-	stringClass := objc.GetClass("NSString")
-	info := map[string]any{}
+	info := make(map[string]any, len(infoKeys))
 	for _, key := range infoKeys {
-		value := dictionary.Send(objc.RegisterName("objectForKey:"), nsString(key))
+		value := dictionary.Send(b.selObjKey, nsString(key))
 		switch {
 		case value == 0:
-		case value == yes:
+		case value == b.yes:
 			info[key] = true
-		case value == no:
+		case value == b.no:
 			info[key] = false
-		case objc.Send[bool](value, objc.RegisterName("isKindOfClass:"), stringClass):
+		case objc.Send[bool](value, b.selIsKindOf, b.clsString):
 			info[key] = goString(value)
 		}
 	}
