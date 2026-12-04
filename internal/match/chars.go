@@ -11,30 +11,178 @@ import (
 // starts with an ASCII rune; it then keeps every byte of the string, so the
 // bytes of a combining mark take part as non-word characters.
 type text struct {
+	bytes string
 	runes []rune
 	ascii bool
 }
 
-// newText makes the text of s. ASCII text reuses *buf for its runes, so
-// the result is valid only until the next call with the same buf.
-func newText(s string, buf *[]rune) text {
+// newText makes the text of s. ASCII text keeps s directly without copying.
+func newText(s string) text {
 	if !isASCII(s) {
 		starts := graphemeStarts(s)
 		for _, r := range starts {
 			if r >= 0x80 {
-				return text{starts, false}
+				return text{runes: starts, ascii: false}
 			}
 		}
 	}
-	if cap(*buf) < len(s) {
-		*buf = make([]rune, len(s))
-	}
-	bytes := (*buf)[:len(s)]
-	for i := range len(s) {
-		bytes[i] = rune(s[i])
-	}
-	return text{bytes, true}
+	return text{bytes: s, ascii: true}
 }
+
+// asciiLowerTable lowercases ASCII uppercase letters and leaves other bytes
+// unchanged.
+var asciiLowerTable = func() [256]byte {
+	var t [256]byte
+	for i := range 256 {
+		b := byte(i)
+		if 'A' <= b && b <= 'Z' {
+			b += asciiLetterCaseOffset
+		}
+		t[i] = b
+	}
+	return t
+}()
+
+// asciiClassTable maps every byte to its nucleo charClass in byte form.
+var asciiClassTable = func() [256]charClass {
+	var t [256]charClass
+	for i := range 256 {
+		b := byte(i)
+		switch {
+		case 'a' <= b && b <= 'z':
+			t[i] = classLower
+		case 'A' <= b && b <= 'Z':
+			t[i] = classUpper
+		case '0' <= b && b <= '9':
+			t[i] = classNumber
+		case b == ' ' || b == '\t' || b == '\n' || b == '\f' || b == '\r':
+			t[i] = classWhitespace
+		case b == '/' || b == ',' || b == ':' || b == ';' || b == '|':
+			t[i] = classDelimiter
+		default:
+			t[i] = classNonWord
+		}
+	}
+	return t
+}()
+
+// asciiAlnumTable reports whether an ASCII byte is alphanumeric.
+var asciiAlnumTable = func() [128]bool {
+	var t [128]bool
+	for i := range 128 {
+		b := byte(i)
+		t[i] = ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z') || ('0' <= b && b <= '9')
+	}
+	return t
+}()
+
+// bonusTable precomputes bonusFor(prev, c) for every pair of charClasses.
+var bonusTable = func() [7][7]uint16 {
+	var t [7][7]uint16
+	for prev := range charClass(7) {
+		for c := range charClass(7) {
+			t[prev][c] = bonusFor(prev, c)
+		}
+	}
+	return t
+}()
+
+// nonASCIIMask is bit 63, set on any string or query that is not pure ASCII.
+const nonASCIIMask uint64 = 1 << 63
+
+// asciiBitTable maps each ASCII byte (case-folded) to one bit in 0..62.
+// Letters (26) and digits (10) each get their own bit; common path and
+// filename punctuation gets bits 36..62.
+var asciiBitTable = func() [128]uint64 {
+	var t [128]uint64
+	for b := byte('a'); b <= 'z'; b++ {
+		bit := uint64(1) << (b - 'a')
+		t[b] = bit
+		t[b-asciiLetterCaseOffset] = bit
+	}
+	for b := byte('0'); b <= '9'; b++ {
+		t[b] = uint64(1) << (26 + b - '0')
+	}
+	punct := " .-_\\/+@#*$%&()[]:;,!?'\"=~^"
+	for i := range len(punct) {
+		t[punct[i]] = uint64(1) << (36 + i)
+	}
+	for b := range 128 {
+		if t[b] == 0 {
+			t[b] = uint64(1) << (36 + b%27)
+		}
+	}
+	return t
+}()
+
+// CharMask returns a 64-bit character presence mask for s.
+// For pure-ASCII strings, bit 63 is 0 and bits 0..62 record case-folded
+// ASCII bytes. For strings with non-ASCII bytes, bit 63 is set and bits
+// 0..62 record every ASCII byte plus any ASCII character that a non-ASCII
+// rune can fold or Latin-normalize to, so non-ASCII entries (like "piñata")
+// are still rejected in one instruction by unrelated ASCII queries.
+func CharMask(s string) uint64 {
+	var mask uint64
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 0x80 {
+			return charMaskUnicode(s, mask, i)
+		}
+		mask |= asciiBitTable[b]
+	}
+	return mask
+}
+
+func charMaskUnicode(s string, mask uint64, from int) uint64 {
+	mask |= nonASCIIMask
+	for _, r := range s[from:] {
+		if r < 0x80 {
+			mask |= asciiBitTable[r]
+			continue
+		}
+		if f := fold(r); f < 0x80 {
+			mask |= asciiBitTable[f]
+		}
+		if l := latin(r); l != r {
+			if f := fold(l); f < 0x80 {
+				mask |= asciiBitTable[f]
+			}
+		}
+	}
+	return mask
+}
+
+// BigramMask returns a 64-bit bloom filter of adjacent case-folded ASCII byte
+// pairs in s. If s contains any non-ASCII byte, it returns ^uint64(0).
+func BigramMask(s string) uint64 {
+	if len(s) == 0 {
+		return 0
+	}
+	b0 := s[0]
+	if b0 >= 0x80 {
+		return ^uint64(0)
+	}
+	prev := asciiLowerTable[b0]
+	var mask uint64
+	for i := 1; i < len(s); i++ {
+		b := s[i]
+		if b >= 0x80 {
+			return ^uint64(0)
+		}
+		cur := asciiLowerTable[b]
+		mask |= bigramBit(prev, cur)
+		prev = cur
+	}
+	return mask
+}
+
+func bigramBit(a, b byte) uint64 {
+	h := (uint32(a)*2654435761 ^ uint32(b)*2246822519) >> 26
+	return uint64(1) << h
+}
+
+// IsASCII reports whether every byte of s is below 0x80.
+func IsASCII(s string) bool { return isASCII(s) }
 
 type charClass uint8
 
