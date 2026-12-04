@@ -117,6 +117,10 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 	if opts.DataDir != "" {
 		dirs.Config, dirs.Data = opts.DataDir, opts.DataDir
 	}
+	// Registering the fonts takes as long as loading the data, and needs
+	// none of it: do both at once, and wait before the panel exists.
+	fonts := make(chan error, 1)
+	go func() { fonts <- kit.RegisterFonts() }()
 	a := &App{ctx: ctx, home: dirs.Home, config: dirs.Config, data: dirs.Data, builtAt: map[*engine.Slot]time.Time{}, watch: newFileWatch(), appWatch: newAppWatch()}
 
 	s, warning, file := engine.LoadSettings(dirs.Config)
@@ -148,7 +152,7 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 	a.more = a.newMoreFiles()
 
 	// Without its fonts, text falls back to the system's, which still reads.
-	if err := kit.RegisterFonts(); err != nil {
+	if err := <-fonts; err != nil {
 		slog.Warn("fonts", "error", err)
 	}
 	a.model = launcher.New((*backend)(a))
@@ -176,7 +180,8 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 		a.panel.Hide()
 	})
 	a.hud = newHUD(a.panel)
-	a.icons.load, a.icons.loaded = loadFileIcon, func() { a.panel.Update(func() {}) }
+	// Icons that come before the next frame share it.
+	a.icons.load, a.icons.loaded = loadFileIcon, a.panel.Invalidate
 	// The writer and the slots tell the panel and the model about changes,
 	// so they start once both exist.
 	go a.engine.Run(ctx)
@@ -640,8 +645,8 @@ func (b *backend) Run(action core.Action, from core.ID, done func(error)) {
 }
 
 func (b *backend) Settings() launcher.ViewSettings {
-	s := b.app().engine.Snapshot(time.Now()).Settings
-	var tabs []core.Category
+	s := b.app().engine.Settings()
+	tabs := make([]core.Category, 0, len(s.Tabs))
 	for _, tab := range s.Tabs {
 		if tab.Shown {
 			tabs = append(tabs, tab.Category)
@@ -747,8 +752,9 @@ type iconCache struct {
 
 	mu    sync.Mutex
 	icons map[string]*ui.Bitmap
-	// order holds the paths of icons, oldest first.
+	// order is a fixed-capacity ring buffer of icon paths; head is the oldest.
 	order   []string
+	head    int
 	loading map[string]bool
 }
 
@@ -768,12 +774,14 @@ func (c *iconCache) get(path string) *ui.Bitmap {
 	go func() {
 		icon := c.load(path)
 		c.mu.Lock()
-		if len(c.order) == maxFileIcons {
-			delete(c.icons, c.order[0])
-			c.order = c.order[1:]
+		if len(c.order) < maxFileIcons {
+			c.order = append(c.order, path)
+		} else {
+			delete(c.icons, c.order[c.head])
+			c.order[c.head] = path
+			c.head = (c.head + 1) % maxFileIcons
 		}
 		c.icons[path] = icon
-		c.order = append(c.order, path)
 		delete(c.loading, path)
 		c.mu.Unlock()
 		c.loaded()

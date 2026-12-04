@@ -277,3 +277,57 @@ func TestResultShape(t *testing.T) {
 		t.Errorf("found result %+v", found)
 	}
 }
+
+func TestSearchMatchesReferenceScanOnMixedASCIIAndUnicode(t *testing.T) {
+	paths := []string{
+		"s", "S", "s.txt", "sa", "safari.txt", "Safari 2.txt", "Säfari.txt",
+		"café.txt", "Cafe\u0301 2.txt", "cafe.txt", "notes/report.pdf",
+		"notes/report 2.pdf", "notes/report 3.pdf", "budget/report.txt",
+		"budget/alpha.txt", "zebra/notes.txt", "İstanbul.txt", "istanbul.txt",
+		"docs/rep/bud.txt", "docs/readme.md",
+	}
+	for i := range 40 {
+		paths = append(paths, fmt.Sprintf("dir%d/safari %d.txt", i%5, i))
+		paths = append(paths, fmt.Sprintf("dir%d/report %d.txt", i%5, i))
+	}
+	x := Scan(tree(paths, nil), Options{Roots: []string{golden.Abs("/root")}})
+	brute := func(query string, limit int) []core.Scored {
+		m := match.New(query)
+		var pm *match.Matcher
+		if strings.ContainsAny(m.Query(), " /\\") {
+			pm = pathMatcher(m.Query(), filepath.Separator)
+		}
+		var hits []match.Hit[int]
+		for i := range x.entries {
+			e := &x.entries[i]
+			score, ok := m.Name(e.name())
+			if !ok && pm != nil {
+				score, ok = pm.Words(e.path)
+			}
+			if ok {
+				hits = append(hits, match.Hit[int]{Score: score, Item: i})
+			}
+		}
+		top := match.Top(match.Top(hits, limit*4), limit)
+		out := make([]core.Scored, len(top))
+		for i, h := range top {
+			out[i] = core.Scored{Score: h.Score, Result: entryResult(&x.entries[h.Item], Context{})}
+		}
+		return out
+	}
+	for _, limit := range []int{1, 3, 5, 10, 30} {
+		for _, q := range []string{"s", "sa", "safari", "report", "cafe", "café", "i", "istanbul", "rep bud", "docs/readme", "budget report", "zzzz", "12 * 8"} {
+			got := x.Search(match.New(q), Context{}, limit)
+			want := brute(q, limit)
+			if len(got) != len(want) {
+				t.Fatalf("q=%q limit=%d: got %d hits, want %d", q, limit, len(got), len(want))
+			}
+			for i := range got {
+				if got[i].Score != want[i].Score || got[i].Result.ID != want[i].Result.ID {
+					t.Fatalf("q=%q limit=%d hit[%d]: got (%d, %s), want (%d, %s)",
+						q, limit, i, got[i].Score, got[i].Result.ID, want[i].Score, want[i].Result.ID)
+				}
+			}
+		}
+	}
+}

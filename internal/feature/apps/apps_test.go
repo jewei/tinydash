@@ -109,3 +109,54 @@ func TestResultActionsAndPins(t *testing.T) {
 		t.Error("found a missing app")
 	}
 }
+
+func TestSearchMatchesReferenceScanOnMixedASCIIUnicodeAndAliases(t *testing.T) {
+	list := []App{
+		{Name: "Code", Path: "/a/code"},
+		{Name: "Code Editor", Path: "/a/code-ed", Aliases: []string{"vs"}},
+		{Name: "Visual Studio Code", Path: "/a/vsc", Aliases: []string{"code", "vsc"}},
+		{Name: "Café", Path: "/a/cafe"},
+		{Name: "Safari", Path: "/a/safari"},
+		{Name: "Säfari", Path: "/a/safari-u"},
+	}
+	for i := range 40 {
+		list = append(list, App{Name: fmt.Sprintf("Code App %d", i), Path: fmt.Sprintf("/a/c%d", i)})
+		list = append(list, App{Name: fmt.Sprintf("Safari Tool %d", i), Path: fmt.Sprintf("/a/s%d", i)})
+	}
+	x := NewIndex(list)
+	ctx := Context{Personal: personal{boost: map[core.ID]uint32{
+		"app:/a/vsc": 300,
+		"app:/a/c5":  500,
+		"app:/a/s10": 400,
+	}}}
+	brute := func(query string, limit int) []core.Scored {
+		m := match.New(query)
+		var hits []match.Hit[int]
+		for i := range x.apps {
+			if score, ok := m.Best(x.apps[i].Name, x.apps[i].Aliases...); ok {
+				hits = append(hits, match.Hit[int]{Score: score + ctx.boost(id(&x.apps[i])), Item: i})
+			}
+		}
+		top := match.Top(hits, limit)
+		out := make([]core.Scored, len(top))
+		for i, h := range top {
+			out[i] = core.Scored{Score: h.Score, Result: result(&x.apps[h.Item], ctx)}
+		}
+		return out
+	}
+	for _, limit := range []int{1, 5, 10, 30} {
+		for _, q := range []string{"c", "co", "code", "s", "sa", "safari", "vsc", "cafe", "café", "zzzz"} {
+			got := x.Search(match.New(q), ctx, limit)
+			want := brute(q, limit)
+			if len(got) != len(want) {
+				t.Fatalf("q=%q limit=%d: got %d hits, want %d", q, limit, len(got), len(want))
+			}
+			for i := range got {
+				if got[i].Score != want[i].Score || got[i].Result.ID != want[i].Result.ID {
+					t.Fatalf("q=%q limit=%d hit[%d]: got (%d, %s), want (%d, %s)",
+						q, limit, i, got[i].Score, got[i].Result.ID, want[i].Score, want[i].Result.ID)
+				}
+			}
+		}
+	}
+}

@@ -4,6 +4,7 @@
 package search
 
 import (
+	"cmp"
 	"io"
 	"math"
 	"slices"
@@ -159,7 +160,10 @@ func Search(s *Snapshot, query string, category core.Category) []core.Result {
 // have the score unscored.
 func search(s *Snapshot, query string, category core.Category) []core.Scored {
 	v := newView(s)
-	results := slices.DeleteFunc(find(v, query, category), func(hit core.Scored) bool { return s.Hidden.Contains(hit.Result.ID) })
+	results := find(v, query, category)
+	if s.Hidden.Len() > 0 {
+		results = slices.DeleteFunc(results, func(hit core.Scored) bool { return s.Hidden.Contains(hit.Result.ID) })
+	}
 	for i := range results {
 		decorate(v, &results[i].Result)
 	}
@@ -228,6 +232,7 @@ func find(v view, query string, category core.Category) []core.Scored {
 	// results that are left out after it.
 	limit := CategoryLimit + v.Hidden.Len()
 	var scored []core.Scored
+	alreadySortedUnique := true
 	switch category {
 	case core.CategoryApps:
 		scored = v.Apps.Search(m, v.apps(), limit)
@@ -241,10 +246,21 @@ func find(v view, query string, category core.Category) []core.Scored {
 		scored = v.Emoji.Search(m, v.emoji(), limit)
 	case core.CategorySystem:
 		scored = system.Search(m, v.system())
+		alreadySortedUnique = false
 	}
-	scored = append(scored, aliasHits(v, m, category)...)
-	scored = slices.DeleteFunc(scored, func(hit core.Scored) bool { return v.Hidden.Contains(hit.Result.ID) })
-	results := byScore(scored, CategoryLimit)
+	if aliases := aliasHits(v, m, category); len(aliases) > 0 {
+		scored = append(scored, aliases...)
+		alreadySortedUnique = false
+	}
+	if v.Hidden.Len() > 0 {
+		scored = slices.DeleteFunc(scored, func(hit core.Scored) bool { return v.Hidden.Contains(hit.Result.ID) })
+	}
+	var results []core.Scored
+	if alreadySortedUnique {
+		results = scored[:min(len(scored), CategoryLimit)]
+	} else {
+		results = byScore(scored, CategoryLimit)
+	}
 	// A keyword with text, such as `jira ABC-12`, answers here as in All.
 	// It has its item's own ID, so it takes the place of the name match.
 	if category == core.CategorySnippets {
@@ -343,16 +359,45 @@ func browse(v view, category core.Category) []core.Result {
 // used lists up to limit results that the user ran, most used first, that
 // keep says to keep and that still exist.
 func used(v view, limit int, keep func(core.ID, core.SourceTraits) bool) []core.Result {
-	var out []core.Result
-	for _, id := range v.Usage.Ranked(v.Now.Unix()) {
-		if len(out) == limit {
-			break
-		}
+	if len(v.Usage.entries) == 0 || limit <= 0 {
+		return nil
+	}
+	now := v.Now.Unix()
+	filtered := make([]rankedUse, 0, min(len(v.Usage.entries), 64))
+	for id, entry := range v.Usage.entries {
 		traits, ok := id.Traits()
 		if !ok || v.Hidden.Contains(id) || !keep(id, traits) {
 			continue
 		}
-		if r, ok := resolve(v, id); ok {
+		frequency := min(entry.Count, 20) * 25
+		days := max(now-entry.LastUsed, 0) / day
+		filtered = append(filtered, rankedUse{
+			id:       id,
+			bonus:    frequency + uint32(500/(days+1)),
+			lastUsed: entry.LastUsed,
+		})
+	}
+	slices.SortFunc(filtered, func(a, b rankedUse) int {
+		if a.bonus != b.bonus {
+			if a.bonus > b.bonus {
+				return -1
+			}
+			return 1
+		}
+		if a.lastUsed != b.lastUsed {
+			if a.lastUsed > b.lastUsed {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.id, b.id)
+	})
+	out := make([]core.Result, 0, min(limit, len(filtered)))
+	for _, it := range filtered {
+		if len(out) == limit {
+			break
+		}
+		if r, ok := resolve(v, it.id); ok {
 			out = append(out, r)
 		}
 	}
@@ -435,34 +480,82 @@ func all(v view, query string, m *match.Matcher) []core.Scored {
 		}
 	}
 	limit := AllLimit + v.Hidden.Len()
-	sources := []struct {
-		category core.Category
-		search   func() []core.Scored
-	}{
-		{core.CategoryApps, func() []core.Scored { return v.Apps.Search(m, v.apps(), limit) }},
-		{core.CategorySystem, func() []core.Scored { return system.Search(m, v.system()) }},
-		{core.CategorySnippets, func() []core.Scored { return v.Library.Search(m, v.library(), limit) }},
-		{core.CategoryFiles, func() []core.Scored { return v.Files.Search(m, v.files(), limit) }},
-		{core.CategoryClipboard, func() []core.Scored { return v.clips().Search(m, v.clipboard(), limit) }},
-		{core.CategoryEmoji, func() []core.Scored { return v.Emoji.Search(m, v.emoji(), limit) }},
+	fallback := 0
+	if !keywordSearch {
+		fallback = 1
 	}
-	var hits []ranked
-	for _, hit := range exact {
-		hits = append(hits, ranked{hit, 0})
-	}
-	for i, source := range sources {
-		// A source the user keeps out of All is not searched at all.
-		if !v.Settings.InAll(source.category) {
-			continue
+	maxNames := max(AllLimit-(len(results)+fallback), 0)
+
+	var answered map[core.ID]struct{}
+	if len(results) > 0 {
+		answered = make(map[core.ID]struct{}, len(results))
+		for _, r := range results {
+			answered[r.Result.ID] = struct{}{}
 		}
-		for _, hit := range source.search() {
-			hits = append(hits, ranked{hit, i + 1})
+	}
+
+	// Strong hits sort strictly by source order before any weak hit, and all()
+	// keeps at most maxNames hits. Once earlier sources have already produced
+	// maxNames distinct non-hidden strong hits, no later source can enter the
+	// result list.
+	hasHidden := v.Hidden.Len() > 0
+	needStrongDedup := len(answered) > 0 || len(exact) > 0 || len(partial) > 0
+	var strongSeen map[core.ID]struct{}
+	if needStrongDedup {
+		strongSeen = make(map[core.ID]struct{}, len(answered)+len(exact)+len(partial))
+		for id := range answered {
+			strongSeen[id] = struct{}{}
+		}
+	}
+	strongCount := 0
+	hits := make([]ranked, 0, len(exact)+AllLimit*2)
+	addHit := func(hit core.Scored, order int) {
+		hits = append(hits, ranked{hit, order})
+		if hit.Score < match.Strong || strongCount >= maxNames {
+			return
+		}
+		id := hit.Result.ID
+		if hasHidden && v.Hidden.Contains(id) {
+			return
+		}
+		if strongSeen != nil {
+			if _, dup := strongSeen[id]; dup {
+				return
+			}
+			strongSeen[id] = struct{}{}
+		}
+		strongCount++
+	}
+	for _, hit := range exact {
+		addHit(hit, 0)
+	}
+	addSource := func(order int, cat core.Category, items []core.Scored) {
+		for _, hit := range items {
+			addHit(hit, order)
 		}
 		for _, hit := range partial {
-			if traits, _ := hit.Result.ID.Traits(); traits.Category == source.category {
-				hits = append(hits, ranked{hit, i + 1})
+			if traits, _ := hit.Result.ID.Traits(); traits.Category == cat {
+				addHit(hit, order)
 			}
 		}
+	}
+	if strongCount < maxNames && v.Settings.InAll(core.CategoryApps) {
+		addSource(1, core.CategoryApps, v.Apps.Search(m, v.apps(), limit))
+	}
+	if strongCount < maxNames && v.Settings.InAll(core.CategorySystem) {
+		addSource(2, core.CategorySystem, system.Search(m, v.system()))
+	}
+	if strongCount < maxNames && v.Settings.InAll(core.CategorySnippets) {
+		addSource(3, core.CategorySnippets, v.Library.Search(m, v.library(), limit))
+	}
+	if strongCount < maxNames && v.Settings.InAll(core.CategoryFiles) {
+		addSource(4, core.CategoryFiles, v.Files.Search(m, v.files(), limit))
+	}
+	if strongCount < maxNames && v.Settings.InAll(core.CategoryClipboard) {
+		addSource(5, core.CategoryClipboard, v.clips().Search(m, v.clipboard(), limit))
+	}
+	if strongCount < maxNames && v.Settings.InAll(core.CategoryEmoji) {
+		addSource(6, core.CategoryEmoji, v.Emoji.Search(m, v.emoji(), limit))
 	}
 	slices.SortStableFunc(hits, func(a, b ranked) int {
 		aWeak, bWeak := a.hit.Score < match.Strong, b.hit.Score < match.Strong
@@ -483,26 +576,6 @@ func all(v view, query string, m *match.Matcher) []core.Scored {
 		return 0
 	})
 
-	// A keyword answer has its snippet's or quicklink's own ID, and a
-	// result may match by name and by alias; keep only the first of each
-	// ID, so no two rows share one. A keyword answer carries the typed text.
-	answered := map[core.ID]bool{}
-	for _, r := range results {
-		answered[r.Result.ID] = true
-	}
-	seen := map[core.ID]bool{}
-	for id := range answered {
-		seen[id] = true
-	}
-	var names []core.Scored
-	for _, h := range hits {
-		id := h.hit.Result.ID
-		if !v.Hidden.Contains(id) && !seen[id] {
-			seen[id] = true
-			names = append(names, h.hit)
-		}
-	}
-
 	// Quicklinks that can open the query, unless the user already chose a
 	// keyword, such as `g` or a quicklink's own, or keeps snippets out of
 	// All. A quicklink that shows as a name match is not offered again.
@@ -513,16 +586,55 @@ func all(v view, query string, m *match.Matcher) []core.Scored {
 	var candidates []core.Result
 	if !chose && v.Settings.InAll(core.CategorySnippets) {
 		for _, link := range v.Library.Fallbacks(query, v.library(), v.Now, v.Home) {
-			if !v.Hidden.Contains(link.ID) && !answered[link.ID] {
-				candidates = append(candidates, link)
+			if !v.Hidden.Contains(link.ID) {
+				if _, isAnswered := answered[link.ID]; !isAnswered {
+					candidates = append(candidates, link)
+				}
 			}
 		}
 	}
-	fallback := 0
-	if !keywordSearch {
-		fallback = 1
-	}
 	roomFor := func(links int) int { return max(AllLimit-(len(results)+fallback+links), 0) }
+
+	// A keyword answer has its snippet's or quicklink's own ID, and a
+	// result may match by name and by alias; keep only the first of each
+	// ID, so no two rows share one. A keyword answer carries the typed text.
+	var names []core.Scored
+	if len(hits) > 0 && maxNames > 0 {
+		names = make([]core.Scored, 0, min(len(hits), maxNames))
+		var seen map[core.ID]struct{}
+		needSeen := len(answered) > 0 || len(exact) > 0 || len(partial) > 0
+		if needSeen {
+			seen = make(map[core.ID]struct{}, len(answered)+min(len(hits), maxNames))
+			for id := range answered {
+				seen[id] = struct{}{}
+			}
+		}
+		for _, h := range hits {
+			id := h.hit.Result.ID
+			if hasHidden && v.Hidden.Contains(id) {
+				continue
+			}
+			if seen != nil {
+				if _, dup := seen[id]; dup {
+					continue
+				}
+				seen[id] = struct{}{}
+			}
+			names = append(names, h.hit)
+			if len(names) == maxNames {
+				break
+			}
+		}
+	}
+
+	if len(candidates) == 0 {
+		results = append(results, names...)
+		if !keywordSearch {
+			results = append(results, core.Scored{Score: unscored, Result: web.Fallback(query, web.SearchEngine(v.Settings.SearchEngine))})
+		}
+		return results
+	}
+
 	// The links take room from the name matches, and the name matches that
 	// show decide which links are left; fewer links leave more room, so
 	// this settles within a few steps.
@@ -531,16 +643,16 @@ func all(v view, query string, m *match.Matcher) []core.Scored {
 	var offered []core.Result
 	for {
 		room = roomFor(links)
-		shown := map[core.ID]bool{}
+		shown := make(map[core.ID]struct{}, min(room, len(names)))
 		for _, hit := range names[:min(room, len(names))] {
-			shown[hit.Result.ID] = true
+			shown[hit.Result.ID] = struct{}{}
 		}
 		offered = offered[:0]
 		for _, link := range candidates {
 			if len(offered) == quicklinkFallbacks {
 				break
 			}
-			if !shown[link.ID] {
+			if _, ok := shown[link.ID]; !ok {
 				offered = append(offered, link)
 			}
 		}
@@ -605,14 +717,14 @@ func byScore(scored []core.Scored, limit int) []core.Scored {
 		}
 		return 0
 	})
-	seen := map[core.ID]bool{}
-	var out []core.Scored
+	seen := make(map[core.ID]struct{}, min(len(scored), limit))
+	out := make([]core.Scored, 0, min(len(scored), limit))
 	for _, hit := range scored {
 		if len(out) == limit {
 			break
 		}
-		if !seen[hit.Result.ID] {
-			seen[hit.Result.ID] = true
+		if _, dup := seen[hit.Result.ID]; !dup {
+			seen[hit.Result.ID] = struct{}{}
 			out = append(out, hit)
 		}
 	}

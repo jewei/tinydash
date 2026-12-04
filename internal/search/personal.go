@@ -95,17 +95,52 @@ func (u Usage) Bonus(id core.ID, now int64) uint32 {
 	return frequency + uint32(500/(days+1))
 }
 
+type rankedUse struct {
+	id       core.ID
+	bonus    uint32
+	lastUsed int64
+}
+
+func (u Usage) rankedEntries(now int64) []rankedUse {
+	if len(u.entries) == 0 {
+		return nil
+	}
+	items := make([]rankedUse, 0, len(u.entries))
+	for id, entry := range u.entries {
+		frequency := min(entry.Count, 20) * 25
+		days := max(now-entry.LastUsed, 0) / day
+		items = append(items, rankedUse{
+			id:       id,
+			bonus:    frequency + uint32(500/(days+1)),
+			lastUsed: entry.LastUsed,
+		})
+	}
+	slices.SortFunc(items, func(a, b rankedUse) int {
+		if a.bonus != b.bonus {
+			if a.bonus > b.bonus {
+				return -1
+			}
+			return 1
+		}
+		if a.lastUsed != b.lastUsed {
+			if a.lastUsed > b.lastUsed {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Compare(a.id, b.id)
+	})
+	return items
+}
+
 // Ranked lists the IDs from most to least used, with ties broken by
 // recency, then by ID.
 func (u Usage) Ranked(now int64) []core.ID {
-	ids := slices.Collect(maps.Keys(u.entries))
-	slices.SortFunc(ids, func(a, b core.ID) int {
-		return cmp.Or(
-			cmp.Compare(u.Bonus(b, now), u.Bonus(a, now)),
-			cmp.Compare(u.entries[b].LastUsed, u.entries[a].LastUsed),
-			cmp.Compare(a, b),
-		)
-	})
+	items := u.rankedEntries(now)
+	ids := make([]core.ID, len(items))
+	for i, it := range items {
+		ids[i] = it.id
+	}
 	return ids
 }
 

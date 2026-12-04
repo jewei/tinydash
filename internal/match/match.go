@@ -36,34 +36,81 @@ const (
 	maxFuzzy = WordPrefix - 1
 )
 
-// Matcher scores candidates against one query.
+// Matcher scores candidates against one query. A Matcher reuses internal DP
+// scratch buffers, so it is not safe for concurrent use by multiple goroutines.
 type Matcher struct {
-	query string
-	fuzzy []atom
-	words []atom
-	// buf holds the runes of the ASCII text being scored, reused so that
-	// a search over 55,000 names allocates no runes for them. A Matcher is
-	// therefore not safe for use by more than one goroutine at a time.
-	buf []rune
+	query      string
+	fuzzy      []atom
+	words      []atom
+	charMask   uint64
+	bigramMask uint64
+	ascii      bool
+	// uniformPrefix is true when every pure-ASCII string starting with query
+	// achieves the theoretical maximum fuzzy score (single alphanumeric-start
+	// ASCII word).
+	uniformPrefix      bool
+	uniformExactScore  uint32
+	uniformPrefixScore uint32
+	sc                 scratch
 }
 
 // New makes a matcher for a query.
 func New(query string) *Matcher {
 	query = Normalize(query)
-	m := &Matcher{query: query}
+	m := &Matcher{query: query, ascii: isASCII(query)}
 	// One atom per word, with `\` kept as typed: nucleo's own pattern parser
 	// reads `\ ` as an escaped space, so Windows paths would not match.
 	for word := range strings.SplitSeq(query, " ") {
 		if word != "" {
-			m.fuzzy = append(m.fuzzy, newAtom(word, false))
-			m.words = append(m.words, newAtom(word, true))
+			f := newAtom(word, false)
+			w := newAtom(word, true)
+			m.fuzzy = append(m.fuzzy, f)
+			m.words = append(m.words, w)
+			if !f.needle.ascii {
+				m.charMask |= nonASCIIMask
+			} else {
+				m.charMask |= CharMask(f.needle.bytes)
+				if len(f.needle.bytes) >= 2 {
+					m.bigramMask |= BigramMask(f.needle.bytes)
+				}
+			}
 		}
+	}
+	if m.charMask&nonASCIIMask != 0 {
+		m.bigramMask = 0
+	}
+	if m.ascii && len(m.fuzzy) == 1 && len(m.query) > 0 && asciiClassTable[m.query[0]] > classDelimiter {
+		raw := uint32(len(m.query))*scoreMatch + bonusBoundaryWhite*(bonusFirstCharFactor+uint32(len(m.query))-1)
+		f := squeeze(raw)
+		m.uniformPrefix = true
+		m.uniformExactScore = Exact + f
+		m.uniformPrefixScore = Prefix + f
 	}
 	return m
 }
 
 // Query is the query in NFC lowercase, with single spaces.
 func (m *Matcher) Query() string { return m.query }
+
+// IsASCII reports whether the normalized query is pure ASCII.
+func (m *Matcher) IsASCII() bool { return m.ascii }
+
+// CharMask is the 64-bit character mask required by all query atoms.
+// An entry whose CharMask(text) does not contain all bits of m.CharMask()
+// cannot match Name or Words.
+func (m *Matcher) CharMask() uint64 { return m.charMask }
+
+// BigramMask is the 64-bit bigram mask required by all ASCII query words of
+// length >= 2. An entry whose BigramMask(text) does not contain all bits of
+// m.BigramMask() cannot match Words.
+func (m *Matcher) BigramMask() uint64 { return m.bigramMask }
+
+// UniformASCIIPrefixScore reports whether every pure-ASCII string starting
+// with m.Query() (case-insensitively) gets the exact same Name score: exact
+// when lengths are equal, prefix when longer.
+func (m *Matcher) UniformASCIIPrefixScore() (exact, prefix uint32, ok bool) {
+	return m.uniformExactScore, m.uniformPrefixScore, m.uniformPrefix
+}
 
 // Name scores a name; ok is false when it does not match.
 func (m *Matcher) Name(name string) (score uint32, ok bool) {
@@ -83,29 +130,40 @@ func (m *Matcher) Name(name string) (score uint32, ok bool) {
 	return fuzzy, true
 }
 
-// hasWordPrefix reports whether a word of name (a run of alphanumeric
-// runes) starts with the query.
-func hasWordPrefix(name, query string) bool {
-	start := -1
-	for i, r := range name {
-		switch {
-		case isAlphanumeric(r):
-			if start < 0 {
-				start = i
-			}
-		case start >= 0:
-			if hasPrefixFold(name[start:i], query) {
-				return true
-			}
-			start = -1
-		}
+// NameASCII scores a name that the caller guarantees is pure ASCII (all bytes
+// below 0x80).
+func (m *Matcher) NameASCII(name string) (score uint32, ok bool) {
+	if !m.ascii {
+		return 0, false
 	}
-	return start >= 0 && hasPrefixFold(name[start:], query)
+	fuzzy, ok := m.scoreAtomsASCII(m.fuzzy, name)
+	if !ok {
+		return 0, false
+	}
+	switch prefix, equal := foldMatchASCII(name, m.query); {
+	case equal:
+		return fuzzy + Exact, true
+	case prefix:
+		return fuzzy + Prefix, true
+	}
+	if hasWordPrefixASCII(name, m.query) {
+		return fuzzy + WordPrefix, true
+	}
+	return fuzzy, true
 }
 
 // Words scores text in which every query word appears as written, for long
 // text such as paths, where fuzzy matching finds too much.
 func (m *Matcher) Words(text string) (uint32, bool) { return m.scoreAtoms(m.words, text) }
+
+// WordsASCII scores pure-ASCII text against Words without checking for
+// non-ASCII bytes.
+func (m *Matcher) WordsASCII(text string) (uint32, bool) {
+	if !m.ascii {
+		return 0, false
+	}
+	return m.scoreAtomsASCII(m.words, text)
+}
 
 // Alias scores an alias the user chose. Only an alias that starts with the
 // query matches, and one that equals it ranks above any name match.
@@ -142,14 +200,27 @@ func (m *Matcher) scoreAtoms(atoms []atom, text string) (uint32, bool) {
 	if cannotMatchASCII(atoms, text) {
 		return 0, false
 	}
-	hay := newText(text, &m.buf)
+	hay := newText(text)
 	var total uint32
 	for _, a := range atoms {
-		s, ok := a.score(hay)
+		s, ok := a.score(hay, &m.sc)
 		if !ok {
 			return 0, false
 		}
 		total += uint32(s)
+	}
+	return squeeze(total), true
+}
+
+func (m *Matcher) scoreAtomsASCII(atoms []atom, s string) (uint32, bool) {
+	hay := text{bytes: s, ascii: true}
+	var total uint32
+	for _, a := range atoms {
+		score, ok := a.score(hay, &m.sc)
+		if !ok {
+			return 0, false
+		}
+		total += uint32(score)
 	}
 	return squeeze(total), true
 }
@@ -165,19 +236,29 @@ func cannotMatchASCII(atoms []atom, text string) bool {
 		if !a.needle.ascii {
 			return isASCII(text)
 		}
+		n := a.needle.bytes
 		i := 0
-		for _, r := range a.needle.runes {
-			lower, upper := byte(r), byte(r)
-			if 'a' <= r && r <= 'z' {
-				upper = byte(r - asciiLetterCaseOffset)
-			}
-			for ; i < len(text); i++ {
-				b := text[i]
-				if b >= 0x80 {
-					return false
+		for k := 0; k < len(n); k++ {
+			want := n[k]
+			if 'a' <= want && want <= 'z' {
+				for ; i < len(text); i++ {
+					b := text[i]
+					if b >= 0x80 {
+						return false
+					}
+					if (b | 0x20) == want {
+						break
+					}
 				}
-				if b == lower || b == upper {
-					break
+			} else {
+				for ; i < len(text); i++ {
+					b := text[i]
+					if b >= 0x80 {
+						return false
+					}
+					if b == want {
+						break
+					}
 				}
 			}
 			if i == len(text) {
@@ -199,15 +280,45 @@ func squeeze(score uint32) uint32 {
 // Normalize returns text in NFC, lowercase, with single spaces: the form all
 // matching compares.
 func Normalize(text string) string {
+	if isASCII(text) {
+		return normalizeASCII(text)
+	}
 	joined := strings.Join(strings.Fields(norm.NFC.String(text)), " ")
 	runes := []rune(joined)
 	var b strings.Builder
+	b.Grow(len(joined))
 	for i, r := range runes {
 		if r == 'Σ' && finalSigma(runes, i) {
 			b.WriteRune('ς')
 			continue
 		}
 		b.WriteString(lower(r))
+	}
+	return b.String()
+}
+
+func normalizeASCII(text string) string {
+	var b strings.Builder
+	inSpace := true
+	needSpace := false
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r' {
+			if !inSpace {
+				needSpace = true
+				inSpace = true
+			}
+			continue
+		}
+		if b.Cap() == 0 {
+			b.Grow(len(text) - i)
+		}
+		if needSpace {
+			b.WriteByte(' ')
+			needSpace = false
+		}
+		b.WriteByte(asciiLowerTable[c])
+		inSpace = false
 	}
 	return b.String()
 }
@@ -253,6 +364,36 @@ func caseIgnorable(r rune) bool {
 // lowercase text and whether it is all of it. It does not allocate: it runs
 // for every name of every search.
 func foldMatch(text, query string) (prefix, equal bool) {
+	i := 0
+	for i < len(text) {
+		b := text[i]
+		if b >= 0x80 {
+			return foldMatchUnicode(text[i:], query[i:])
+		}
+		if i >= len(query) {
+			return true, false
+		}
+		if asciiLowerTable[b] != query[i] {
+			return false, false
+		}
+		i++
+	}
+	return i == len(query), i == len(query)
+}
+
+func foldMatchASCII(text, query string) (prefix, equal bool) {
+	if len(text) < len(query) {
+		return false, false
+	}
+	for i := 0; i < len(query); i++ {
+		if asciiLowerTable[text[i]] != query[i] {
+			return false, false
+		}
+	}
+	return true, len(text) == len(query)
+}
+
+func foldMatchUnicode(text, query string) (prefix, equal bool) {
 	rest := query
 	for _, r := range text {
 		low, n := [2]rune{unicode.ToLower(r)}, 1
@@ -271,6 +412,76 @@ func foldMatch(text, query string) (prefix, equal bool) {
 		}
 	}
 	return rest == "", rest == ""
+}
+
+// hasWordPrefix reports whether a word of name (a run of alphanumeric
+// runes) starts with the query.
+func hasWordPrefix(name, query string) bool {
+	start := -1
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		if b >= 0x80 {
+			return hasWordPrefixUnicode(name, query)
+		}
+		if asciiAlnumTable[b] {
+			if start < 0 {
+				start = i
+			}
+		} else if start >= 0 {
+			if hasPrefixFoldASCII(name[start:i], query) {
+				return true
+			}
+			start = -1
+		}
+	}
+	return start >= 0 && hasPrefixFoldASCII(name[start:], query)
+}
+
+func hasWordPrefixASCII(name, query string) bool {
+	start := -1
+	for i := 0; i < len(name); i++ {
+		if asciiAlnumTable[name[i]] {
+			if start < 0 {
+				start = i
+			}
+		} else if start >= 0 {
+			if hasPrefixFoldASCII(name[start:i], query) {
+				return true
+			}
+			start = -1
+		}
+	}
+	return start >= 0 && hasPrefixFoldASCII(name[start:], query)
+}
+
+func hasWordPrefixUnicode(name, query string) bool {
+	start := -1
+	for i, r := range name {
+		switch {
+		case isAlphanumeric(r):
+			if start < 0 {
+				start = i
+			}
+		case start >= 0:
+			if hasPrefixFold(name[start:i], query) {
+				return true
+			}
+			start = -1
+		}
+	}
+	return start >= 0 && hasPrefixFold(name[start:], query)
+}
+
+func hasPrefixFoldASCII(word, query string) bool {
+	if len(word) < len(query) {
+		return false
+	}
+	for i := 0; i < len(query); i++ {
+		if asciiLowerTable[word[i]] != query[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func hasPrefixFold(text, prefix string) bool {

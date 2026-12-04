@@ -207,14 +207,14 @@ func TestTheASCIIPrefilterKeepsEveryMatch(t *testing.T) {
 		for _, c := range candidates {
 			_, fuzzy := m.scoreAtoms(m.fuzzy, c)
 			_, words := m.scoreAtoms(m.words, c)
-			hay := newText(c, new([]rune))
+			hay := newText(c)
 			wantFuzzy, wantWords := true, true
 			for _, a := range m.fuzzy {
-				_, ok := a.score(hay)
+				_, ok := a.score(hay, nil)
 				wantFuzzy = wantFuzzy && ok
 			}
 			for _, a := range m.words {
-				_, ok := a.score(hay)
+				_, ok := a.score(hay, nil)
 				wantWords = wantWords && ok
 			}
 			if fuzzy != wantFuzzy || words != wantWords {
@@ -284,6 +284,109 @@ func TestCannotMatchASCIIIsTheTwoPassCheck(t *testing.T) {
 			if got, want := cannotMatchASCII(atoms, text), twoPass(atoms, text); got != want {
 				t.Fatalf("query %q text %q: got %v, want %v", m.query, text, got, want)
 			}
+		}
+	}
+}
+
+func TestCharAndBigramMasksNeverFalseNegative(t *testing.T) {
+	alphabet := []string{"a", "b", "s", "A", "B", "S", " ", "-", "/", "é", "ß", "1", "*", "."}
+	r := rand.New(rand.NewPCG(7, 8))
+	word := func(n int) string {
+		var b strings.Builder
+		for range n {
+			b.WriteString(alphabet[r.IntN(len(alphabet))])
+		}
+		return b.String()
+	}
+	for range 20_000 {
+		q := word(1+r.IntN(3)) + " " + word(r.IntN(3))
+		m := New(q)
+		text := word(r.IntN(14))
+		cm := CharMask(text)
+		bm := BigramMask(text)
+		qcm := m.CharMask()
+		qbm := m.BigramMask()
+		if score, ok := m.Name(text); ok {
+			if cm&qcm != qcm {
+				t.Fatalf("CharMask rejected Name match: query %q text %q", q, text)
+			}
+			if IsASCII(text) {
+				if got, ok2 := m.NameASCII(text); !ok2 || got != score {
+					t.Fatalf("NameASCII(%q, %q) = %d,%v; want %d,%v", q, text, got, ok2, score, ok)
+				}
+			}
+		}
+		if score, ok := m.Words(text); ok {
+			if cm&qcm != qcm || bm&qbm != qbm {
+				t.Fatalf("Mask rejected Words match: query %q text %q", q, text)
+			}
+			if IsASCII(text) {
+				if got, ok2 := m.WordsASCII(text); !ok2 || got != score {
+					t.Fatalf("WordsASCII(%q, %q) = %d,%v; want %d,%v", q, text, got, ok2, score, ok)
+				}
+			}
+		}
+	}
+}
+
+func TestUniformASCIIPrefixScoreMatchesName(t *testing.T) {
+	r := rand.New(rand.NewPCG(9, 10))
+	chars := "abcdeABCDE0123 -_/."
+	randStr := func(n int) string {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = chars[r.IntN(len(chars))]
+		}
+		return string(b)
+	}
+	for _, q := range []string{"s", "sa", "report", "notes", "code", "123", "a1b2", "a-b"} {
+		m := New(q)
+		exact, prefix, ok := m.UniformASCIIPrefixScore()
+		if !ok {
+			t.Fatalf("expected UniformASCIIPrefixScore for %q", q)
+		}
+		for range 500 {
+			// Build a random ASCII string starting with q (random case).
+			var b strings.Builder
+			for i := 0; i < len(q); i++ {
+				c := q[i]
+				if 'a' <= c && c <= 'z' && r.IntN(2) == 0 {
+					c -= 'a' - 'A'
+				}
+				b.WriteByte(c)
+			}
+			extra := r.IntN(20)
+			b.WriteString(randStr(extra))
+			s := b.String()
+			got, matched := m.Name(s)
+			want := prefix
+			if extra == 0 {
+				want = exact
+			}
+			if !matched || got != want {
+				t.Fatalf("query %q name %q: got %d,%v; want %d,true", q, s, got, matched, want)
+			}
+		}
+	}
+}
+
+func TestTopKMatchesTop(t *testing.T) {
+	r := rand.New(rand.NewPCG(11, 12))
+	for range 2000 {
+		n := r.IntN(80)
+		hits := make([]Hit[int], n)
+		for i := range hits {
+			hits[i] = Hit[int]{Score: uint32(r.IntN(8)), Item: i}
+		}
+		limit := r.IntN(90)
+		want := Top(slices.Clone(hits), limit)
+		tk := NewTopK[int](limit)
+		for _, h := range hits {
+			tk.Push(h.Score, h.Item)
+		}
+		got := tk.Finish()
+		if !slices.Equal(got, want) {
+			t.Fatalf("n %d limit %d:\ngot  %v\nwant %v", n, limit, got, want)
 		}
 	}
 }

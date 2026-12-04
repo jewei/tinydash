@@ -4,6 +4,7 @@
 package files
 
 import (
+	"cmp"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,8 @@ const (
 	// FoundLimit is the most paths outside the index that Open and Reveal
 	// accept: those that Spotlight returned most recently.
 	FoundLimit = 500
+	// nonASCIIBit matches match.CharMask's bit 63 for non-ASCII strings.
+	nonASCIIBit uint64 = 1 << 63
 )
 
 // Disk is what a scan reads.
@@ -87,6 +90,17 @@ func (e *entry) osPath() string {
 // Index is the files and folders a scan found.
 type Index struct {
 	entries []entry
+	// Parallel bitmasks for cache-friendly scanning.
+	nameMask       []uint64
+	pathCharMask   []uint64
+	pathBigramMask []uint64
+	// byName holds all pure-ASCII entry indices sorted by (lowerASCII(name), idx).
+	byName []int32
+	// byFirst holds, for each ASCII alphanumeric first byte (a-z, 0-9),
+	// pure-ASCII entry indices in ascending original entry order.
+	byFirst [36][]int32
+	// nonASCII holds indices of entries whose name has any byte >= 0x80.
+	nonASCII []int32
 	// byPath finds an entry by its OS path, for each Open and each used
 	// file in an empty Files tab.
 	byPath map[string]int
@@ -99,22 +113,96 @@ type Index struct {
 // contents another root's scan lists is not scanned twice.
 func Scan(disk Disk, o Options) *Index {
 	s := scanner{disk: disk, o: o, x: &Index{}}
+	if len(o.Excluded) > 0 {
+		s.excluded = make(map[string]struct{}, len(o.Excluded))
+		for _, name := range o.Excluded {
+			s.excluded[name] = struct{}{}
+		}
+	}
+	if len(o.Packages) > 0 {
+		s.packages = make(map[string]struct{}, len(o.Packages))
+		for _, ext := range o.Packages {
+			s.packages[strings.ToLower(ext)] = struct{}{}
+		}
+	}
 	for _, root := range distinctRoots(disk, o) {
 		if !s.walk(root) {
 			break
 		}
 	}
-	s.x.byPath = make(map[string]int, len(s.x.entries))
-	for i := range s.x.entries {
-		s.x.byPath[s.x.entries[i].osPath()] = i
-	}
+	s.x.build()
 	return s.x
 }
 
+func (x *Index) build() {
+	n := len(x.entries)
+	x.byPath = make(map[string]int, n)
+	if n == 0 {
+		return
+	}
+	x.nameMask = make([]uint64, n)
+	x.pathCharMask = make([]uint64, n)
+	x.pathBigramMask = make([]uint64, n)
+
+	var buckets [128][]int32
+	asciiCount := 0
+	for i := range x.entries {
+		e := &x.entries[i]
+		x.byPath[e.osPath()] = i
+		name := e.name()
+		nm := match.CharMask(name)
+		x.nameMask[i] = nm
+		x.pathCharMask[i] = match.CharMask(e.path)
+		x.pathBigramMask[i] = match.BigramMask(e.path)
+		if nm&nonASCIIBit != 0 {
+			x.nonASCII = append(x.nonASCII, int32(i))
+			continue
+		}
+		asciiCount++
+		if len(name) > 0 {
+			b := asciiLower(name[0])
+			buckets[b] = append(buckets[b], int32(i))
+		} else {
+			buckets[0] = append(buckets[0], int32(i))
+		}
+	}
+	// Copy index-ordered first-char lists for a-z and 0-9 before sorting buckets.
+	for b := byte('a'); b <= 'z'; b++ {
+		if len(buckets[b]) > 0 {
+			x.byFirst[b-'a'] = slices.Clone(buckets[b])
+		}
+	}
+	for b := byte('0'); b <= '9'; b++ {
+		if len(buckets[b]) > 0 {
+			x.byFirst[26+b-'0'] = slices.Clone(buckets[b])
+		}
+	}
+	x.byName = make([]int32, 0, asciiCount)
+	entries := x.entries
+	for b := range 128 {
+		bucket := buckets[b]
+		if len(bucket) == 0 {
+			continue
+		}
+		if len(bucket) > 1 {
+			slices.SortFunc(bucket, func(a, b int32) int {
+				na, nb := entries[a].name(), entries[b].name()
+				if c := compareLowerASCIIFrom1(na, nb); c != 0 {
+					return c
+				}
+				return cmp.Compare(a, b)
+			})
+		}
+		x.byName = append(x.byName, bucket...)
+	}
+}
+
 type scanner struct {
-	disk Disk
-	o    Options
-	x    *Index
+	disk     Disk
+	o        Options
+	excluded map[string]struct{}
+	packages map[string]struct{}
+	x        *Index
 }
 
 // walk lists dir depth first, each folder before its contents. It returns
@@ -126,9 +214,17 @@ func (s *scanner) walk(dir string) bool {
 	}
 	for _, child := range children {
 		name := child.Name()
-		path := join(dir, name)
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
 		isDir := child.IsDir()
-		if strings.HasPrefix(name, ".") || isDir && slices.Contains(s.o.Excluded, name) || s.o.Hidden != nil && s.o.Hidden(path) {
+		if isDir && len(s.excluded) > 0 {
+			if _, skip := s.excluded[name]; skip {
+				continue
+			}
+		}
+		path := join(dir, name)
+		if s.o.Hidden != nil && s.o.Hidden(path) {
 			continue
 		}
 		if len(s.x.entries) == Limit {
@@ -138,8 +234,14 @@ func (s *scanner) walk(dir string) bool {
 		if child.Type()&fs.ModeSymlink != 0 {
 			continue
 		}
-		// Paths that are not UTF-8 could not be shown or stored.
-		if utf8.ValidString(path) {
+		// Pure ASCII paths are already valid UTF-8 and in NFC.
+		if match.IsASCII(path) {
+			s.x.entries = append(s.x.entries, entry{
+				path:      path,
+				nameStart: len(path) - len(name),
+				isDir:     isDir,
+			})
+		} else if utf8.ValidString(path) {
 			nfc := norm.NFC.String(path)
 			e := entry{path: nfc, nameStart: strings.LastIndexByte(nfc, filepath.Separator) + 1, isDir: isDir}
 			if nfc != path {
@@ -147,11 +249,27 @@ func (s *scanner) walk(dir string) bool {
 			}
 			s.x.entries = append(s.x.entries, e)
 		}
-		if isDir && !isPackage(name, s.o.Packages) && !s.walk(path) {
+		if isDir && !s.isPackage(name) && !s.walk(path) {
 			return false
 		}
 	}
 	return true
+}
+
+func (s *scanner) isPackage(name string) bool {
+	if len(s.packages) == 0 {
+		return false
+	}
+	dot := strings.LastIndexByte(name, '.')
+	if dot <= 0 {
+		return false
+	}
+	ext := name[dot+1:]
+	if _, ok := s.packages[ext]; ok {
+		return true
+	}
+	_, ok := s.packages[strings.ToLower(ext)]
+	return ok
 }
 
 // Len is the number of entries.
@@ -169,41 +287,314 @@ func (x *Index) Get(path string, ctx Context) (core.Result, bool) {
 	if !ok {
 		return core.Result{}, false
 	}
-	return result(x.entries[i].osPath(), x.entries[i].isDir, ctx), true
+	return entryResult(&x.entries[i], ctx), true
 }
 
 // Search matches names; with two or more words or a separator, it also
 // matches whole paths, so `project readme` finds project/README.md. The best
 // limit come first.
 func (x *Index) Search(m *match.Matcher, ctx Context, limit int) []core.Scored {
+	if limit <= 0 || len(x.entries) == 0 {
+		return nil
+	}
 	query := m.Query()
-	var paths *match.Matcher
-	if strings.ContainsAny(query, " /\\") {
-		paths = pathMatcher(query, filepath.Separator)
-	}
+	topK := limit * 4
+
 	var hits []match.Hit[int]
-	for i := range x.entries {
-		e := &x.entries[i]
-		score, ok := m.Name(e.name())
-		if !ok && paths != nil {
-			score, ok = paths.Words(e.path)
-		}
-		if ok {
-			hits = append(hits, match.Hit[int]{Score: score, Item: i})
-		}
+	if fast, ok := x.searchUniformPrefix(m, query, topK); ok {
+		hits = fast
+	} else {
+		hits = x.searchFull(m, query, topK)
 	}
+
 	// Rank by match first, then apply usage to the best candidates only.
-	hits = match.Top(hits, limit*4)
 	for i := range hits {
 		hits[i].Score += ctx.boost(id(x.entries[hits[i].Item].osPath()))
 	}
 	top := match.Top(hits, limit)
 	out := make([]core.Scored, len(top))
 	for i, hit := range top {
-		e := &x.entries[hit.Item]
-		out[i] = core.Scored{Score: hit.Score, Result: result(e.osPath(), e.isDir, ctx)}
+		out[i] = core.Scored{Score: hit.Score, Result: entryResult(&x.entries[hit.Item], ctx)}
 	}
 	return out
+}
+
+// searchUniformPrefix handles queries where every pure-ASCII prefix match has
+// the same theoretical maximum score. When at least topK pure-ASCII prefix
+// matches exist, no lower-tier match (WordPrefix, Fuzzy, or Path) can enter
+// the topK pool, so we only inspect the prefix range and any non-ASCII names.
+func (x *Index) searchUniformPrefix(m *match.Matcher, query string, topK int) ([]match.Hit[int], bool) {
+	exactScore, prefixScore, ok := m.UniformASCIIPrefixScore()
+	if !ok || len(x.byName) == 0 {
+		return nil, false
+	}
+	lo, exactEnd, hi := x.prefixRange(query)
+	if hi-lo < topK {
+		return nil, false
+	}
+
+	var nonASCIIHits []match.Hit[int]
+	for _, idx := range x.nonASCII {
+		if score, ok := m.Name(x.entries[idx].name()); ok && score >= prefixScore {
+			nonASCIIHits = append(nonASCIIHits, match.Hit[int]{Score: score, Item: int(idx)})
+		}
+	}
+
+	exactCount := exactEnd - lo
+	if exactCount >= topK {
+		hits := make([]match.Hit[int], 0, topK+len(nonASCIIHits))
+		for _, idx := range x.byName[lo : lo+topK] {
+			hits = append(hits, match.Hit[int]{Score: exactScore, Item: int(idx)})
+		}
+		if len(nonASCIIHits) == 0 {
+			return hits, true
+		}
+		hits = append(hits, nonASCIIHits...)
+		return finishMerged(hits, topK), true
+	}
+
+	need := topK - exactCount
+	var prefixIDs []int32
+	if len(query) == 1 {
+		if bucket := firstBucket(query[0]); bucket >= 0 {
+			// byFirst[bucket] is already in ascending entry index order.
+			prefixIDs = make([]int32, 0, need)
+			for _, idx := range x.byFirst[bucket] {
+				if len(x.entries[idx].name()) > 1 {
+					prefixIDs = append(prefixIDs, idx)
+					if len(prefixIDs) == need {
+						break
+					}
+				}
+			}
+		}
+	}
+	if prefixIDs == nil {
+		prefixIDs = smallestK(x.byName[exactEnd:hi], need)
+	}
+
+	hits := make([]match.Hit[int], 0, exactCount+len(prefixIDs)+len(nonASCIIHits))
+	for _, idx := range x.byName[lo:exactEnd] {
+		hits = append(hits, match.Hit[int]{Score: exactScore, Item: int(idx)})
+	}
+	for _, idx := range prefixIDs {
+		hits = append(hits, match.Hit[int]{Score: prefixScore, Item: int(idx)})
+	}
+	if len(nonASCIIHits) == 0 {
+		return hits, true
+	}
+	hits = append(hits, nonASCIIHits...)
+	return finishMerged(hits, topK), true
+}
+
+func finishMerged(hits []match.Hit[int], topK int) []match.Hit[int] {
+	slices.SortFunc(hits, func(a, b match.Hit[int]) int {
+		return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(a.Item, b.Item))
+	})
+	return hits[:min(len(hits), topK)]
+}
+
+func (x *Index) prefixRange(q string) (lo, exactEnd, hi int) {
+	byName := x.byName
+	entries := x.entries
+	n := len(byName)
+	lo, _ = slices.BinarySearchFunc(byName, q, func(idx int32, target string) int {
+		return compareLowerASCII(entries[idx].name(), target)
+	})
+	if lo == n || !hasPrefixLowerASCII(entries[byName[lo]].name(), q) {
+		return lo, lo, lo
+	}
+	// Exact matches sit contiguously at [lo, exactEnd) because shorter strings
+	// sort before longer strings with the same prefix.
+	exactEnd = lo
+	if len(entries[byName[lo]].name()) == len(q) {
+		rel, _ := slices.BinarySearchFunc(byName[lo:], len(q), func(idx int32, qlen int) int {
+			name := entries[idx].name()
+			if len(name) == qlen && hasPrefixLowerASCII(name, q) {
+				return -1
+			}
+			return 1
+		})
+		exactEnd = lo + rel
+	}
+	relHi, _ := slices.BinarySearchFunc(byName[exactEnd:], q, func(idx int32, target string) int {
+		if hasPrefixLowerASCII(entries[idx].name(), target) {
+			return -1
+		}
+		return 1
+	})
+	hi = exactEnd + relHi
+	return lo, exactEnd, hi
+}
+
+func (x *Index) searchFull(m *match.Matcher, query string, topK int) []match.Hit[int] {
+	var paths *match.Matcher
+	var pathQMask, pathQBigram uint64
+	if strings.ContainsAny(query, " /\\") {
+		paths = pathMatcher(query, filepath.Separator)
+		pathQMask = paths.CharMask()
+		pathQBigram = paths.BigramMask()
+	}
+	qMask := m.CharMask()
+	tk := match.NewTopK[int](topK)
+	entries := x.entries
+	nameMasks := x.nameMask
+
+	if paths == nil {
+		for i, nm := range nameMasks {
+			if nm&qMask != qMask {
+				continue
+			}
+			var score uint32
+			var ok bool
+			if nm&nonASCIIBit == 0 {
+				score, ok = m.NameASCII(entries[i].name())
+			} else {
+				score, ok = m.Name(entries[i].name())
+			}
+			if ok {
+				tk.Push(score, i)
+			}
+		}
+		return tk.Finish()
+	}
+
+	pathMasks := x.pathCharMask
+	pathBigrams := x.pathBigramMask
+	sameMask := pathQMask == qMask
+	for i := range nameMasks {
+		if sameMask && pathMasks[i]&qMask != qMask {
+			continue
+		}
+		var score uint32
+		var ok bool
+		if nm := nameMasks[i]; nm&qMask == qMask {
+			if nm&nonASCIIBit == 0 {
+				score, ok = m.NameASCII(entries[i].name())
+			} else {
+				score, ok = m.Name(entries[i].name())
+			}
+		}
+		// paths.Words always scores below WordPrefix (500); check masks first
+		// and skip once the topK pool is full of matches at or above that.
+		if !ok {
+			pm := pathMasks[i]
+			if (sameMask || pm&pathQMask == pathQMask) && pathBigrams[i]&pathQBigram == pathQBigram && tk.MinScore() < match.WordPrefix-1 {
+				if pm&nonASCIIBit == 0 {
+					score, ok = paths.WordsASCII(entries[i].path)
+				} else {
+					score, ok = paths.Words(entries[i].path)
+				}
+			}
+		}
+		if ok {
+			tk.Push(score, i)
+		}
+	}
+	return tk.Finish()
+}
+
+// smallestK returns the k smallest values in slice, sorted ascending.
+func smallestK(slice []int32, k int) []int32 {
+	if k <= 0 {
+		return nil
+	}
+	if len(slice) <= k {
+		out := slices.Clone(slice)
+		slices.Sort(out)
+		return out
+	}
+	h := make([]int32, k)
+	copy(h, slice[:k])
+	for i := k/2 - 1; i >= 0; i-- {
+		siftDownMax32(h, i)
+	}
+	maxVal := h[0]
+	for _, v := range slice[k:] {
+		if v < maxVal {
+			h[0] = v
+			siftDownMax32(h, 0)
+			maxVal = h[0]
+		}
+	}
+	slices.Sort(h)
+	return h
+}
+
+func siftDownMax32(h []int32, i int) {
+	n := len(h)
+	for {
+		left := 2*i + 1
+		if left >= n {
+			return
+		}
+		largest := left
+		if right := left + 1; right < n && h[right] > h[left] {
+			largest = right
+		}
+		if h[largest] <= h[i] {
+			return
+		}
+		h[i], h[largest] = h[largest], h[i]
+		i = largest
+	}
+}
+
+func firstBucket(b byte) int {
+	switch {
+	case 'a' <= b && b <= 'z':
+		return int(b - 'a')
+	case '0' <= b && b <= '9':
+		return 26 + int(b-'0')
+	}
+	return -1
+}
+
+func asciiLower(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func compareLowerASCII(a, b string) int {
+	n := min(len(a), len(b))
+	for i := 0; i < n; i++ {
+		la, lb := asciiLower(a[i]), asciiLower(b[i])
+		if la != lb {
+			if la < lb {
+				return -1
+			}
+			return 1
+		}
+	}
+	return cmp.Compare(len(a), len(b))
+}
+
+func compareLowerASCIIFrom1(a, b string) int {
+	n := min(len(a), len(b))
+	for i := 1; i < n; i++ {
+		la, lb := asciiLower(a[i]), asciiLower(b[i])
+		if la != lb {
+			if la < lb {
+				return -1
+			}
+			return 1
+		}
+	}
+	return cmp.Compare(len(a), len(b))
+}
+
+func hasPrefixLowerASCII(s, lowerPrefix string) bool {
+	if len(s) < len(lowerPrefix) {
+		return false
+	}
+	for i := 0; i < len(lowerPrefix); i++ {
+		if asciiLower(s[i]) != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // pathMatcher matches whole paths. Users type `/` between folders on every
@@ -363,26 +754,64 @@ func DisplayPath(path, home string) string {
 			path = "~" + string(filepath.Separator) + rest
 		}
 	}
+	if match.IsASCII(path) {
+		return path
+	}
 	return norm.NFC.String(path)
 }
 
 func id(path string) core.ID { return core.SourceFile.ID(path) }
 
-func result(path string, isDir bool, ctx Context) core.Result {
-	r := FoundResult(path, isDir, ctx.Home)
-	r.Pinned = ctx.pinned(r.ID)
-	if r.Pinned {
-		r.Actions = append(r.Actions, core.Do("Unpin", core.Unpin{ID: r.ID}))
-	} else {
-		r.Actions = append(r.Actions, core.Do("Pin", core.Pin{ID: r.ID}))
+func entryResult(e *entry, ctx Context) core.Result {
+	path := e.osPath()
+	title := e.name()
+	if title == "" {
+		title = path
 	}
-	return r
+	kind, symbol := core.KindFile, core.SymbolFile
+	if e.isDir {
+		kind, symbol = core.KindFolder, core.SymbolFolder
+	}
+	icon := core.SymbolIcon(symbol)
+	if nativeIcons {
+		icon = core.FileIcon(path)
+	}
+	resultID := id(path)
+	pinned := ctx.pinned(resultID)
+	pin := core.Do("Pin", core.Pin{ID: resultID})
+	if pinned {
+		pin = core.Do("Unpin", core.Unpin{ID: resultID})
+	}
+	// Reserve 3 extra slots for search.decorate (alias, hotkey, hide).
+	actions := make([]core.ResultAction, 4, 7)
+	actions[0] = core.Do("Open", core.Open{Path: path})
+	actions[1] = core.Do("Show in "+fileManager, core.Reveal{Path: path})
+	actions[2] = core.Do("Copy Path", core.Copy{Text: path})
+	actions[3] = pin
+	var dir string
+	if e.original == "" && e.nameStart > 1 && e.path[e.nameStart-1] == filepath.Separator && e.path[e.nameStart-2] != filepath.Separator && e.path[e.nameStart-2] != ':' {
+		dir = e.path[:e.nameStart-1]
+	} else {
+		dir = parent(path)
+	}
+	return core.Result{
+		ID:       resultID,
+		Kind:     kind,
+		Title:    title,
+		Subtitle: DisplayPath(dir, ctx.Home),
+		Icon:     icon,
+		Actions:  actions,
+		Pinned:   pinned,
+	}
 }
 
 // FoundResult is a file or folder that Spotlight found outside the index.
 // It has no Pin: a pin resolves only through the index.
 func FoundResult(path string, isDir bool, home string) core.Result {
-	title := norm.NFC.String(base(path))
+	title := base(path)
+	if !match.IsASCII(title) {
+		title = norm.NFC.String(title)
+	}
 	if title == "" {
 		title = path
 	}
