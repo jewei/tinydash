@@ -4,6 +4,12 @@ What changed in each release of TinyDash, newest first. The format follows [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- Search is faster. On an Apple M2, the slowest searches answer in under 0.2 ms, down from several milliseconds, with the same results in the same order.
+- TinyDash starts faster: it loads its fonts while it reads your data, and indexes your clipboard history while it loads the rest.
+- The widgets appear sooner when the launcher opens, because Disk space no longer waits for the other widgets. File icons that load together redraw the launcher once.
+
 ### Fixed
 
 - The calculator gives exact roots of perfect powers: `8^(1/3)` is 2, not approx. 2.
