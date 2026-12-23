@@ -155,11 +155,6 @@ show)
     in_box /opt/td/mygo-automation windows
     exit 0
   fi
-  # The app takes a shortcut press within blurWithin (400 ms) of a hide by
-  # blur as the cause of that blur, and keeps the panel hidden. Any hide,
-  # by Enter, a digit, or the shortcut, may have just happened, so wait it
-  # out here: then no journey needs to know about the window.
-  sleep 0.5
   press_shortcut focused
   ;;
 hide)
