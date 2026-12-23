@@ -21,7 +21,7 @@ type Package struct {
 	Path    string   // import path
 	Imports []string // imports of its non-test files in a release build
 	// E2EImports are the imports that only its e2e build adds. They keep
-	// the same rules, and only they may name an e2eOnly package.
+	// the same rules, and only they may name a notReleased package.
 	E2EImports []string
 	// TestImports are the imports of its test files. Tests may cross
 	// layers, as to a fake or to golden, but a new module is a decision
@@ -69,11 +69,14 @@ var layers = []struct {
 var external = map[string][]string{
 	"github.com/egoist/mygo":                []string{"internal/app", "internal/platform"},
 	"github.com/egoist/mygo/ui":             []string{"internal/app", "internal/ui/"},
-	"github.com/egoist/mygo/i18n":           []string{"internal/ui/"}, // dates in the user's regional formats
-	"github.com/egoist/mygo/transfer":       []string{"internal/app"}, // clipboard formats and data, as mygo.Clipboard reads them
+	"github.com/egoist/mygo/style":          []string{"internal/app", "internal/ui/"}, // the attributes that mygo 1.0 views are styled with
+	"github.com/egoist/mygo/i18n":           []string{"internal/ui/"},                 // dates in the user's regional formats
+	"github.com/egoist/mygo/transfer":       []string{"internal/app"},                 // clipboard formats and data, as mygo.Clipboard reads them
 	"github.com/egoist/mygo/plugins/sqlite": []string{"internal/store"},
+	// The fake desktop lets tests start TinyDash itself (see notReleased).
+	"github.com/egoist/mygo/apptest": []string{"internal/app"},
 	// The automation socket lets the verify-tinydash skill drive a built
-	// app; only the e2e build of internal/app links it (see e2eOnly).
+	// app; only the e2e build of internal/app links it (see notReleased).
 	"github.com/egoist/mygo/plugins/automation": []string{"internal/app"},
 	"github.com/ebitengine/purego/":             []string{"internal/platform"},
 	"golang.org/x/text/":                        []string{"internal/match", "internal/feature/"},
@@ -83,16 +86,17 @@ var external = map[string][]string{
 	"github.com/go-text/typesetting/segmenter": []string{"internal/ui/"},
 }
 
-// e2eOnly packages may be linked only by the e2e build, never a release.
-var e2eOnly = []string{"github.com/egoist/mygo/plugins/automation"}
+// notReleased packages may be linked only by tests or the e2e build, never a
+// release.
+var notReleased = []string{"github.com/egoist/mygo/apptest", "github.com/egoist/mygo/plugins/automation"}
 
-// CheckRelease returns a line for each e2eOnly package in deps, the
+// CheckRelease returns a line for each notReleased package in deps, the
 // packages a release build of the app links on goos, direct or not.
 func CheckRelease(goos string, deps []string) []string {
 	var out []string
 	for _, dep := range deps {
-		if matchesAny(dep, e2eOnly) {
-			out = append(out, fmt.Sprintf("a release build for %s links %s; only the e2e build may", goos, dep))
+		if matchesAny(dep, notReleased) {
+			out = append(out, fmt.Sprintf("a release build for %s links %s; only tests and the e2e build may", goos, dep))
 		}
 	}
 	return out
@@ -147,8 +151,8 @@ func Check(pkgs []Package) []string {
 			continue
 		}
 		for _, imp := range p.Imports {
-			if matchesAny(imp, e2eOnly) {
-				out = append(out, fmt.Sprintf("%s imports %s in a release build; only the e2e build may", rel, imp))
+			if matchesAny(imp, notReleased) {
+				out = append(out, fmt.Sprintf("%s imports %s in a release build; only tests and the e2e build may", rel, imp))
 				continue
 			}
 			out = append(out, checkImport(rel, allow, imp)...)
