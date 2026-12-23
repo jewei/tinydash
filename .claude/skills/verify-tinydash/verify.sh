@@ -7,7 +7,6 @@
 #   verify.sh launch [options]      start a box, seed it, start the app, wait
 #       --env KEY=VALUE             set a variable for the box and the app
 #       --stub NAME                 a program NAME on PATH that logs its call
-#       --without-lib NAME          hide /usr/lib/*/NAME.so* before the app starts
 #   verify.sh doctor                read-only health check of the running box
 #   verify.sh auto <args...>        mygo-automation inside the box
 #   verify.sh ref <text>            the ref of the first snapshot line holding text
@@ -35,13 +34,23 @@ bin="$root/builds/$run"
 
 in_box() { docker exec -e MYGO_AUTOMATION_SESSION="$run" "$box" "$@"; }
 
+# panel is the launcher's state: hidden, focused, or shown behind another
+# window. A hidden window can still be listed as the focused one.
+panel() {
+  case "$(in_box /opt/td/mygo-automation windows | grep '"TinyDash"')" in
+  *" hidden"*) echo hidden ;;
+  *" focused"*) echo focused ;;
+  *) echo shown ;;
+  esac
+}
+
 # press_shortcut presses the real launcher shortcut on the virtual display
-# and polls the panel until its window line holds want (focused, hidden).
+# and polls the panel until it is in the state want (focused, hidden).
 press_shortcut() {
   local want="$1" _
   in_box xdotool key ctrl+shift+space
   for _ in $(seq 50); do
-    if in_box /opt/td/mygo-automation windows | grep -q "\"TinyDash\" $want"; then
+    if [[ "$(panel)" == "$want" ]]; then
       in_box /opt/td/mygo-automation windows
       return 0
     fi
@@ -73,24 +82,21 @@ build)
 launch)
   shift
   # Options change what the app finds at start: the desktop it reads from
-  # the environment, the programs on PATH, the libraries it can load. The
-  # app reads them once, so they are set before it starts.
-  env_args=() stubs="" without_libs=""
+  # the environment, and the programs on PATH. The app reads them once, so
+  # they are set before it starts.
+  env_args=() stubs=""
   name_re='^[A-Za-z0-9._+-]+$'
   while [[ $# -gt 0 ]]; do
     case "$1" in
     --env)
       [[ "${2:-}" =~ ^[A-Za-z_][A-Za-z0-9_]*=.*$ ]] || { echo "--env takes KEY=VALUE" >&2; exit 2; }
-      case "${2%%=*}" in DISPLAY | PATH | XDG_CACHE_HOME | TD_STUBS | TD_WITHOUT_LIBS)
+      case "${2%%=*}" in DISPLAY | PATH | XDG_CACHE_HOME | TD_STUBS)
         echo "--env cannot set ${2%%=*}: the box needs its own" >&2; exit 2 ;;
       esac
       env_args+=(-e "$2"); shift 2 ;;
     --stub)
       [[ "${2:-}" =~ $name_re ]] || { echo "--stub takes a program name" >&2; exit 2; }
       stubs="$stubs $2"; shift 2 ;;
-    --without-lib)
-      [[ "${2:-}" =~ $name_re ]] || { echo "--without-lib takes a library name, such as libayatana-appindicator3" >&2; exit 2; }
-      without_libs="$without_libs $2"; shift 2 ;;
     *) echo "unknown launch option: $1" >&2; exit 2 ;;
     esac
   done
@@ -104,16 +110,18 @@ launch)
   {
     for e in ${env_args[@]+"${env_args[@]}"}; do [[ "$e" == -e ]] || echo "env $e"; done
     for s in $stubs; do echo "stub $s"; done
-    for l in $without_libs; do echo "without-lib $l"; done
   } >"$evidence/LAUNCH"
-  # cache: mygo's SQLite library, downloaded once and SHA-256-checked.
+  # cache: mygo's SQLite library, downloaded once and SHA-256-checked. An
+  # app that is not packaged reads what to download from the plugin's
+  # source, at the path it was built from.
+  sqlite="$(cd "$repo" && go list -f '{{.Dir}}' github.com/egoist/mygo/plugins/sqlite)/internal/sqlitecore"
   # --init reaps exited processes, so a pid that ended is gone, not a zombie.
   docker run -d --rm --init --name "$box" --label tinydash-verify="$run" \
     -v "$bin:/opt/td:ro" -v "$skill:/opt/skill:ro" \
-    -v "$root/cache:/cache" -v "$evidence:/evidence" \
+    -v "$sqlite:$sqlite:ro" -v "$root/cache:/cache" -v "$evidence:/evidence" \
     -e XDG_CACHE_HOME=/cache -e DISPLAY=:99 \
     -e PATH=/opt/stubs:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    -e TD_STUBS="${stubs# }" -e TD_WITHOUT_LIBS="${without_libs# }" \
+    -e TD_STUBS="${stubs# }" \
     ${env_args[@]+"${env_args[@]}"} \
     "$image" sleep infinity >/dev/null
   in_box /opt/skill/box.sh start
@@ -142,7 +150,7 @@ ref)
   sed -E 's/^ *(@e[0-9]+).*/\1/' <<<"$line"
   ;;
 show)
-  if in_box /opt/td/mygo-automation windows | grep -q '"TinyDash" focused'; then
+  if [[ "$(panel)" == focused ]]; then
     echo "already focused: no key pressed" >&2
     in_box /opt/td/mygo-automation windows
     exit 0
@@ -156,7 +164,7 @@ show)
   ;;
 hide)
   # A press on a hidden panel would show it: hide only a shown one.
-  if in_box /opt/td/mygo-automation windows | grep -q '"TinyDash" hidden'; then
+  if [[ "$(panel)" == hidden ]]; then
     echo "already hidden: no key pressed" >&2
     in_box /opt/td/mygo-automation windows
     exit 0
@@ -190,7 +198,7 @@ cleanup)
   echo "evidence kept in ${evidence#"$repo/"}"
   ;;
 *)
-  sed -n '5,18p' "$0" >&2
+  sed -n '5,17p' "$0" >&2
   exit 2
   ;;
 esac

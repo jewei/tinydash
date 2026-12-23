@@ -5,7 +5,7 @@ On the All tab, the user types part of a name and sees ranked results from every
 ## Sub-features
 
 - `search-all-match`: typing on the All tab lists the matching app, files, and a `Search Google for “…”` fallback.
-- `search-select`: the first row is selected (`checked`), and Down moves the selection.
+- `search-select`: the first row is selected (`selected`), and Down moves the selection.
 - `search-run-enter`: Enter runs the selected row's main action (`Open`, shown in the footer).
 - `search-run-digit`: `CmdOrCtrl+<n>` runs row n without moving the selection.
 - `search-usage`: a run adds a `usage` row, and the app then shows on the empty All tab.
@@ -25,8 +25,8 @@ Preconditions:
 - A freshly launched box. `$V doctor` passes, and the log says `apps=1` and `files=4`.
 - `$V auto windows` shows `TinyDash` `focused`, and `$V box 'ls /scratch/launched-verify-notes'` fails (the app has not run).
 
-- **Baseline.** Take the empty state. Run `$V auto snapshot -i` and `$V evidence search-0-empty`. `[tab] "All" checked` and `[textField] "Search" focused` show.
-- **Type a query.** Run `$V auto type "verify notes" --settle`. The diff adds `[list] "Results"`, `[listItem] "Verify Notes" key=app:/root/.local/share/applications/verify-notes.desktop`, a second `"Verify Notes"` line marked `checked`, and `Search Google for “verify notes”`. The footer text changes to `Open`.
+- **Baseline.** Take the empty state. Run `$V auto snapshot -i` and `$V evidence search-0-empty`. `[tab] "All" selected` and `[textField] "Search" focused` show.
+- **Type a query.** Run `$V auto type "verify notes" --settle`. The diff adds `[list] "Results"`, `[listItem] "Verify Notes" key=app:/root/.local/share/applications/verify-notes.desktop`, a second `"Verify Notes"` line marked `selected`, and `Search Google for “verify notes”`. The footer text changes to `Open`.
 - **Capture before running.** Run `$V evidence search-1-results`. The PNG shows the highlighted `Verify Notes` row with `Application` and `Ctrl 1`.
 - **Run with Enter.** Run `$V auto key Enter --settle`. Then run `$V auto windows`: the panel is `hidden`.
 - **Side effect: launched.** Run `$V box 'cat /scratch/launched-verify-notes' | tee .local/verify/runs/$TD_RUN/search-2-launched.txt`. It prints `launched`.
@@ -38,7 +38,7 @@ Preconditions:
 
 ## Gotchas
 
-- Each result shows as two `listItem` lines. Only the one with `key=` has the key, and only the inner one gets `checked`.
+- Each result shows as two `listItem` lines. Only the one with `key=` has the key, and only the inner one gets `selected`.
 - The box has no browser and no file handler. A file's `Open` fails with an alert (see `search-open-error`). Do not press Enter on a web row: with no browser the result is not a proof of anything. Prove file and web opens on a real desktop.
 - The box has no color emoji font, so emoji rows show a blank icon. That is the box, not the app.
 - A recorded use changes the ranking and the empty-All suggestions. Start from a fresh box when a recipe needs the default order.

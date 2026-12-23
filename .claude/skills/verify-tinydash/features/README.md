@@ -44,7 +44,7 @@ Each feature file starts with an H1 title and one paragraph about the user-visib
 - [Alias](./alias.md): add an alias from the Actions menu, then type it to put the result first.
 - [Clipboard cards](./clipboard-cards.md): turn cards on in Settings, copy a color or JSON, run the card's main action, and open the full JSON view.
 - [Notepad](./notepad.md): turn the Notepad on, type in it with Ctrl+J, and see the note saved, kept, and retried after a failure.
-- [Linux desktop](./linux-desktop.md): System commands offered only when the desktop can run them, the missing-tray warning, and the window class, with launch options for the desktop, stub programs, and a hidden library.
+- [Linux desktop](./linux-desktop.md): System commands offered only when the desktop can run them, the tray icon on D-Bus, and the window class, with launch options for the desktop and stub programs.
 
 ## Known app failures
 
@@ -53,3 +53,5 @@ None. The two this skill found on 2026-11-09 (the shortcut that did not hide a f
 ## Last full run
 
 On 2026-11-09, at build `v0.2.0-822-g050947908c40`, all five journeys passed as written, each in a fresh box. The evidence is in `.local/verify/runs/`: `r2docs-search`, `r2docs-calc`, `r2docs-clip`, `r2docs-shortcut`, and `r2docs-alias`.
+
+On 2026-12-23, on mygo 1.0.0-beta.15 and GTK 4, the main steps of every journey passed. Not run: the full JSON view of Clipboard cards and the failed save of Notepad. The evidence is in `mygo1` and `mygo2`.
