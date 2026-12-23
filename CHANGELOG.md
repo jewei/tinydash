@@ -4,8 +4,17 @@ What changed in each release of TinyDash, newest first. The format follows [Keep
 
 ## [Unreleased]
 
+### Added
+
+- Linux has an `.rpm` package for Fedora and openSUSE.
+- On Wayland, KDE Plasma 6 and GNOME 48 or later show the launcher shortcut and each hotkey by name in their own settings, such as Show or hide TinyDash.
+- If TinyDash crashes, it writes the technical details to `crash.log` in the folder of your saved data, so that you can attach them to a report. TinyDash sends it nowhere.
+
 ### Changed
 
+- TinyDash needs macOS 13 or later. On Linux it needs GTK 4.14 or later, such as in Ubuntu 24.04 or Debian 13, in place of GTK 3.
+- On Linux, the tray icon no longer needs the `libayatana-appindicator3-1` package. GNOME still needs its AppIndicator extension to show tray icons.
+- While a focus session or a break runs, TinyDash asks macOS and Windows not to slow it down, so that the timer ends on time with the launcher hidden.
 - Search is faster. On an Apple M2, the slowest searches answer in under 0.2 ms, down from several milliseconds, with the same results in the same order.
 - TinyDash starts faster: it loads its fonts while it reads your data, and indexes your clipboard history while it loads the rest.
 - The widgets appear sooner when the launcher opens, because Disk space no longer waits for the other widgets. File icons that load together redraw the launcher once.

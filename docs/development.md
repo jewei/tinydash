@@ -3,7 +3,7 @@
 ## Set up
 
 1. Install Go 1.27.3 or later (`go.mod` sets the version).
-2. On Linux, install the libraries a run needs: `sudo apt install libgtk-3-0 libayatana-appindicator3-1`. The window needs GTK (`libgtk-3-0`; Ubuntu 24.04 provides it as `libgtk-3-0t64`). The tray icon needs `libayatana-appindicator3-1`. Without that library TinyDash still starts, and the launcher says the install command. Compiling and packaging do not need the header packages `libgtk-3-dev` and `libayatana-appindicator3-dev`. CI installs the same two runtime libraries.
+2. On Linux, install GTK 4.14 or later, which the window needs: `sudo apt install libgtk-4-1` (Ubuntu 24.04, Debian 13, or newer). The tray icon needs no library. Compiling and packaging do not need the header package `libgtk-4-dev`. CI installs the same runtime library.
 3. Nothing else. `go.mod` pins the tools, and `go tool` runs them: `go tool mygo` (the mygo CLI) and `go tool staticcheck`. TinyDash needs no cgo.
 
 For the formal checks, install Java 11 or later. For the `verify-tinydash` skill, install Docker or OrbStack.
@@ -12,7 +12,7 @@ For the formal checks, install Java 11 or later. For the `verify-tinydash` skill
 
 | Command                                        | What it does                                                                                                                                 |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bash scripts/verify-go.sh`                    | Every gate: `go vet` and staticcheck as macOS, Windows, and Linux see the code, `go test -race -count=1 ./...`, then the search speed gate without the race detector. Run it before every commit. |
+| `bash scripts/verify-go.sh`                    | Every gate: `go vet` and staticcheck as macOS, Windows, and Linux see the code, `go tool mygo vet` (mygo's UI rules), `go test -race -count=1 ./...`, then the search speed gate without the race detector. Run it before every commit. |
 | `go test ./internal/<pkg>`                     | The tests of one package.                                                                                                                    |
 | `bash scripts/formal-verify.sh`                | Model-checks the TLA+ models in `formal/` (see "Formal checks").                                                                            |
 | `go build ./cmd/tinydash`                      | Builds the binary for this OS.                                                                                                               |
@@ -78,7 +78,7 @@ It needs Docker or OrbStack. The first launch downloads mygo's SQLite library fr
 
 `go tool mygo build` reads `mygo.json` (name, identifier `dev.tinydash.launcher`, version, `LSUIElement` so that macOS shows no Dock icon, the usage strings that Up Next needs to ask for calendars and reminders, and `Entitlements.plist`, which lets the hardened runtime of the signed release read them) and `resources/icon.png`. On macOS it writes `build/darwin-arm64/TinyDash.app`, ad hoc signed, and `tinydash-<version>-arm64.dmg`, and bundles mygo's SQLite library in the app. `-platform` picks other targets, such as `darwin/universal,windows/amd64,linux/amd64`. Signing and disk images need macOS. `go tool mygo build -h` lists every flag.
 
-On Linux, `mygo.json` sets `linux.webview` to false, so the `.deb` and the Arch `PKGBUILD` depend on GTK and not on WebKitGTK: every window draws with the native UI and never loads WebKit. `linux.depends` adds `libayatana-appindicator3-1` (Arch: `libayatana-appindicator`), which the tray icon loads. The tray is on by default, so the package depends on the library rather than recommending it. The app still starts if the library is removed later, and says how to install it. The desktop entry's `StartupWMClass` is the executable name, `tinydash`. TinyDash sets the window class to that same string after GTK starts, because GTK would otherwise capitalize it to `Tinydash` and a dock would not match the window to the icon.
+On Linux, `mygo.json` sets `linux.webview` to false, so the `.deb`, the `.rpm`, and the Arch `PKGBUILD` depend on GTK 4 and not on WebKitGTK: every window draws with the native UI and never loads WebKit. The release builds with the tag `mygo_nowebview` (`GOFLAGS=-tags=mygo_nowebview`), which leaves the web view code out of the app on every OS. The desktop entry's `StartupWMClass` is the executable name, `tinydash`, which GTK 4 also gives the windows as their class, so a dock matches them to the icon.
 
 The version is in `mygo.json`.
 
@@ -101,7 +101,7 @@ The version is in `mygo.json`.
 ## Release
 
 1. In a pull request, set `version` in `mygo.json`, and move the `[Unreleased]` notes in `CHANGELOG.md` under `## [<version>] - <date>`, with its compare link. Merge it, and wait for CI on `main`.
-2. Run the Release workflow on `main`: `gh workflow run release.yml -f version=<version>`. It makes a draft by default (`-f draft=false` publishes at once). It checks the version, the changelog section, and CI. It builds macOS (universal, signed with the Developer ID, notarized), Windows (installer), and Linux (`.deb`, `.tar.gz` with `install.sh`), records each file's build provenance, and makes the release with the changelog section as its notes and `SHA256SUMS`.
+2. Run the Release workflow on `main`: `gh workflow run release.yml -f version=<version>`. It makes a draft by default (`-f draft=false` publishes at once). It checks the version, the changelog section, and CI. It builds macOS (universal, signed with the Developer ID, notarized), Windows (installer), and Linux (`.deb`, `.rpm`, `.tar.gz` with `install.sh`), records each file's build provenance, and makes the release with the changelog section as its notes and `SHA256SUMS`.
 3. Try the draft's downloads, then publish it on GitHub.
 4. Publishing starts the Homebrew workflow (`homebrew.yml`), which points the cask in `jewei/homebrew-tap` at the new `.dmg`. To run it again: `gh workflow run homebrew.yml -f version=<version>`.
 
