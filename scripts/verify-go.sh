@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Every Go gate in one command: vet on all three OSes, staticcheck, the
-# tests with the race detector (they include the import rules and gofmt),
+# Every Go gate in one command: vet on all three OSes, mygo vet, staticcheck,
+# the tests with the race detector (they include the import rules and gofmt),
 # and the search speed gate.
 # The tests run on this OS only. CI runs them on Linux for every code
 # change, and on macOS and Windows when that OS is affected or on main.
@@ -8,6 +8,9 @@ set -euo pipefail
 for os in darwin windows linux; do
   GOOS=$os go vet ./...
 done
+# mygo's rules for its UI: state in signals, and reads where they are
+# followed. A view that breaks them compiles and then does not redraw.
+go tool mygo vet
 # Build staticcheck once for this machine, then lint as each OS sees the
 # code: a symbol used on only some OSes is unused on the others.
 tools="$(mktemp -d)"

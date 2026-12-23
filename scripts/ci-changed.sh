@@ -204,8 +204,6 @@ self_check() {
     esac
   done < <(cd "$root" && find . -name '*.go' -print | sed 's|^\./||')
   check_one pull_request true false true internal/platform/find_other.go
-  check_one pull_request true false true internal/platform/secret_other.go
-  check_one pull_request true true true internal/platform/windowclass_other.go
   check_one pull_request true true false internal/platform/zone_other.go
   check_one pull_request true true true internal/platform/calendar.go
   check_one pull_request true false false internal/search/personal.go
@@ -217,7 +215,7 @@ self_check() {
   check_one pull_request true true false Entitlements.plist
   check_one pull_request false false false .github/workflows/codeql.yml
   check_one pull_request true true false internal/platform/clipboard_darwin.go README.md
-  check_one pull_request true true true internal/platform/windowclass_linux.go internal/platform/windowclass_other.go
+  check_one pull_request true true true internal/platform/find_other.go internal/platform/zone_other.go
   check_one push true true true internal/search/personal.go
   check_one push false false false README.md
   if [ "$check_fail" != 0 ]; then

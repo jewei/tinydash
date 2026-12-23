@@ -133,6 +133,8 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          # Every window is native UI, so leave the web view code out.
+          GOFLAGS: -tags=mygo_nowebview
         run: |
           sign=()
           if [ "$RUNNER_OS" = macOS ]; then sign=(-sign "$APPLE_SIGNING_IDENTITY"); fi
@@ -151,7 +153,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           mkdir installers
-          find build -type f \( -name '*.dmg' -o -name '*-setup-*.exe' -o -name '*.deb' -o -name '*.tar.gz' -o -name install.sh \) \
+          find build -type f \( -name '*.dmg' -o -name '*-setup-*.exe' -o -name '*.deb' -o -name '*.rpm' -o -name '*.tar.gz' -o -name install.sh \) \
             -exec cp {} installers/ \;
           # The Homebrew cask downloads TinyDash_<version>_universal.dmg, as
           # for the Rust releases.
@@ -197,6 +199,7 @@ jobs:
             installers/*.dmg
             installers/*.exe
             installers/*.deb
+            installers/*.rpm
             installers/*.tar.gz
             installers/install.sh
       - name: Tag the commit and make the release
