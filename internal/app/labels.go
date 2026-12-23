@@ -29,6 +29,10 @@ func shortcutTakenHint(goos string) string {
 
 var shortcutTaken = shortcutTakenHint(runtime.GOOS)
 
+// heldShortcutRepeats: X11 sends the presses of a held shortcut's auto-repeat
+// too. macOS and Windows send one press for each hold.
+const heldShortcutRepeats = runtime.GOOS == "linux"
+
 // trayIcon draws a magnifying glass at 32 pixels.
 func trayIcon() []byte {
 	img := image.NewNRGBA(image.Rect(0, 0, 32, 32))

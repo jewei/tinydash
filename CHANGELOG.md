@@ -4,6 +4,10 @@ What changed in each release of TinyDash, newest first. The format follows [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- The launcher shortcut answers every press. A quick press right after the launcher hid did nothing, so pressing it repeatedly felt slow.
+
 ## [0.12.0] - 2026-12-23
 
 ### Added

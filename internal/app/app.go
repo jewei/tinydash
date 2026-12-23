@@ -98,8 +98,10 @@ type App struct {
 	builtAt map[*engine.Slot]time.Time
 	// ratesTriedAt is when the last rate download started.
 	ratesTriedAt time.Time
-	// blurredAt is when the panel last lost focus; main thread only.
-	blurredAt time.Time
+	// blurredAt is when the panel last lost focus since it showed, or zero,
+	// and pressedAt when the launcher shortcut was last pressed; main thread
+	// only.
+	blurredAt, pressedAt time.Time
 	// movedAt is when the panel last moved, as in a drag, and dragStartedAt
 	// when a press on the tab bar or footer began one, or zero once it was
 	// let go of; main thread only.
@@ -196,7 +198,7 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 	a.panel.OnBlur(func() {
 		a.blurredAt = time.Now()
 		if a.engine.Snapshot(time.Now()).Settings.HideOnBlur {
-			a.hideUnlessDragged()
+			a.hideUnlessDragged(a.blurredAt)
 		}
 	})
 	a.panel.OnMove(a.panelMoved)
@@ -248,45 +250,38 @@ func (a *App) dataChanged() {
 	})
 }
 
+// toggle is a press of the launcher shortcut; main thread only.
 func (a *App) toggle() {
-	switch toggleStep(a.panel.IsVisible(), a.panel.IsFocused(), time.Since(a.blurredAt)) {
-	case hideLauncher:
+	sincePress := time.Since(a.pressedAt)
+	a.pressedAt = time.Now()
+	switch {
+	case heldShortcutRepeats && isRepeat(sincePress):
+		// The key is held: toggling at each repeat would flicker.
+	case pressHides(a.panel.IsVisible(), a.panel.IsFocused(), time.Since(a.blurredAt)):
 		a.panel.Hide()
-	case showLauncher:
+	default:
 		a.Show("")
 	}
 }
 
-type toggleOutcome uint8
+// repeatWithin is how soon after a press the next one is the held key's
+// auto-repeat, which comes every 30 to 40 ms. Nobody presses that fast.
+const repeatWithin = 60 * time.Millisecond
 
-const (
-	leaveLauncher toggleOutcome = iota
-	hideLauncher
-	showLauncher
-)
+func isRepeat(sincePress time.Duration) bool { return sincePress < repeatWithin }
 
-// toggleStep is what the launcher shortcut does: it hides the launcher
-// only while the user is in it, that is, visible and focused, and else
-// shows it, as the Rust app did. Where the OS grabs the shortcut's keys
-// (X11), the press itself takes focus from the panel, and with hide on
-// blur hides it first. A blur within blurWithin was that press: it meant
-// to hide the launcher, so the launcher hides, or stays hidden.
-func toggleStep(visible, focused bool, sinceBlur time.Duration) toggleOutcome {
-	pressBlurred := blurWasThisPress(sinceBlur)
-	switch {
-	case visible && (focused || pressBlurred):
-		return hideLauncher
-	case !visible && pressBlurred:
-		return leaveLauncher
-	default:
-		return showLauncher
-	}
+// pressHides reports whether the launcher shortcut hides the launcher: only
+// while the user is in it, that is, visible and focused. Else it shows it,
+// as the Rust app did. Where the OS grabs the shortcut's keys (X11), the
+// press itself takes the focus from the panel first, so a visible panel that
+// lost it within blurWithin was in use too. A hidden one always shows, also
+// right after a hide, which blurs it as well: every press counts.
+func pressHides(visible, focused bool, sinceBlur time.Duration) bool {
+	return visible && (focused || sinceBlur < blurWithin)
 }
 
 // blurWithin is how soon after a blur a shortcut press counts as its cause.
 const blurWithin = 400 * time.Millisecond
-
-func blurWasThisPress(sinceBlur time.Duration) bool { return sinceBlur < blurWithin }
 
 // Show puts the launcher where the user last dragged it, or in the center
 // of the display with the pointer, on category with an empty query, and
@@ -295,6 +290,7 @@ func (a *App) Show(category core.Category) {
 	a.place(a.engine.Snapshot(time.Now()).Settings.LauncherPosition)
 	go a.desktop.clip.Count() // a copy made just before, in a password app, stays secret
 	a.model.Show(category)
+	a.blurredAt = time.Time{} // the last hide's blur says nothing about this show
 	a.panel.Show()
 	a.panel.Focus()
 	a.rebuildIfOld(a.apps)
@@ -338,18 +334,19 @@ func contains(r mygo.Rectangle, x, y int) bool {
 // hideUnlessDragged hides the panel after a blur, unless the blur came
 // from a drag: where the window manager moves windows itself (X11), the
 // move takes focus from the panel before the first move event, so the
-// decision waits a moment and waits again while the panel moves.
-func (a *App) hideUnlessDragged() {
+// decision waits a moment and waits again while the panel moves. A show or
+// another blur since then leaves this one, at blurredAt, nothing to decide.
+func (a *App) hideUnlessDragged(blurredAt time.Time) {
 	time.AfterFunc(blurGrace, func() {
 		mygo.RunOnMain(func() {
-			if !a.panel.IsVisible() {
+			if !a.panel.IsVisible() || a.blurredAt != blurredAt {
 				return
 			}
 			switch blurOutcome(a.panel.IsFocused(), time.Since(a.movedAt), time.Since(a.dragStartedAt), a.movedAt.After(a.dragStartedAt)) {
 			case hideAfterBlur:
 				a.panel.Hide()
 			case waitForDrag:
-				a.hideUnlessDragged()
+				a.hideUnlessDragged(blurredAt)
 			}
 		})
 	})
