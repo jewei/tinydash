@@ -64,7 +64,7 @@ jobs:
     timeout-minutes: 20
     steps: &go-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           # The step below caches modules, builds, and staticcheck together.
@@ -104,13 +104,13 @@ jobs:
           restore-keys: |
             go-${{ runner.os }}-${{ hashFiles('go.sum') }}-
             go-${{ runner.os }}-
-      # Runtime libraries only. The app loads them with purego, so the
-      # -dev packages (headers) are not needed to vet or test.
-      - name: Install Linux libraries
+      # The runtime library only. The app loads it with purego, so the -dev
+      # package (headers) is not needed to vet or test.
+      - name: Install GTK
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-0 libayatana-appindicator3-1
+          sudo apt-get install -y libgtk-4-1
       - name: Vet, lint, and test
         shell: bash
         env:

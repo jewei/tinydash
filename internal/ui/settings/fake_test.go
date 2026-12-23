@@ -183,13 +183,36 @@ var errRefused = errors.New("Could not save settings.")
 // open starts Settings over f in a tester, on section.
 func open(t *testing.T, f *fake, s section) (*Model, *ui.Tester) {
 	t.Helper()
+	return openOn(t, f, s, false, true)
+}
+
+// openOn is open on an OS that is macOS or not, and saves rich clipboard
+// entries or not.
+func openOn(t *testing.T, f *fake, s section, mac, richClipboard bool) (*Model, *ui.Tester) {
+	t.Helper()
 	m := New(f)
-	m.mac, m.richClipboard = false, true
+	m.mac, m.richClipboard = mac, richClipboard
 	tt := ui.NewTester(m.View, 1000, 2400)
+	t.Cleanup(func() { wantSound(t, tt) })
 	if s != general {
 		click(t, tt, string(s))
 	}
 	return m, tt
+}
+
+// wantSound checks that the view follows its signals as mygo asks: nothing
+// is read where a change would not reach it, and nothing is written from an
+// effect.
+func wantSound(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	for name, found := range map[string][]string{
+		"reads that nothing follows": tt.Untracked(), "effects that follow nothing": tt.StaticEffects(),
+		"writes from an effect": tt.OwnedWrites(), "memos read after they went": tt.DisposedMemos(),
+	} {
+		if len(found) > 0 {
+			t.Errorf("%s: %q", name, found)
+		}
+	}
 }
 
 func click(t *testing.T, tt *ui.Tester, name string) {
@@ -201,13 +224,13 @@ func click(t *testing.T, tt *ui.Tester, name string) {
 
 // press clicks the element with that role and name, where other text has
 // the same words.
-func press(t *testing.T, tt *ui.Tester, role ui.Role, name string) {
+func press(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string) {
 	t.Helper()
 	info, ok := tt.AccessByRole(role, name)
 	if !ok {
 		t.Fatalf("no %v %q; texts %q", role, name, tt.Texts())
 	}
-	tt.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: info.Bounds.X + info.Bounds.W/2, Y: info.Bounds.Y + info.Bounds.H/2})
 }
 
 func flip(t *testing.T, tt *ui.Tester, name string) { t.Helper(); press(t, tt, ui.RoleSwitch, name) }

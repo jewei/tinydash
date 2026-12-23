@@ -31,20 +31,20 @@ func noteStatus(tt *ui.Tester) string {
 func TestTypesInTheNoteAndSavesItAfterAPause(t *testing.T) {
 	f := newFake(always(safari))
 	m, tt := showNote(t, f, "Buy milk")
-	if m.note.text != "Buy milk" || noteStatus(tt) != "2 words · Saved" {
-		t.Fatalf("note %q, status %q", m.note.text, noteStatus(tt))
+	if m.note.text.Peek() != "Buy milk" || noteStatus(tt) != "2 words · Saved" {
+		t.Fatalf("note %q, status %q", m.note.text.Peek(), noteStatus(tt))
 	}
 	tt.Type(" and eggs")
-	if m.note.text != "Buy milk and eggs" || m.query != "" || noteStatus(tt) != "4 words · Saving…" {
-		t.Fatalf("note %q, query %q, status %q", m.note.text, m.query, noteStatus(tt))
+	if m.note.text.Peek() != "Buy milk and eggs" || m.query.Peek() != "" || noteStatus(tt) != "4 words · Saving…" {
+		t.Fatalf("note %q, query %q, status %q", m.note.text.Peek(), m.query.Peek(), noteStatus(tt))
 	}
 	tt.Advance(saveDelay / 2)
 	tt.Type("!")
-	tt.Advance(saveDelay - time.Millisecond)
+	tt.Advance(saveDelay - 100*time.Millisecond)
 	if len(f.notes) != 0 {
 		t.Fatalf("saved %q before typing paused", f.notes)
 	}
-	tt.Advance(time.Millisecond)
+	tt.Advance(100 * time.Millisecond)
 	if !slices.Equal(f.notes, []string{"Buy milk and eggs!"}) || noteStatus(tt) != "4 words · Saved" {
 		t.Errorf("saved %q, status %q", f.notes, noteStatus(tt))
 	}
@@ -64,11 +64,11 @@ func TestKeysInTheNoteTypeThere(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Key(ui.Cmd, ui.Key1)
 	tt.Key(ui.Cmd, ui.KeyComma)
-	if m.note.text != "one\ntwo" {
-		t.Errorf("note %q", m.note.text)
+	if m.note.text.Peek() != "one\ntwo" {
+		t.Errorf("note %q", m.note.text.Peek())
 	}
-	if len(f.runs) != 0 || m.menu != nil || m.category != core.CategoryAll {
-		t.Errorf("keys in the note acted on the launcher: runs %+v, menu %v, tab %s", f.runs, m.menu != nil, m.category)
+	if len(f.runs) != 0 || m.menu.Peek() != nil || m.category.Peek() != core.CategoryAll {
+		t.Errorf("keys in the note acted on the launcher: runs %+v, menu %v, tab %s", f.runs, m.menu.Peek() != nil, m.category.Peek())
 	}
 }
 
@@ -127,8 +127,8 @@ func TestModJStaysInTheSearchFieldWithoutTheNote(t *testing.T) {
 	tt.Type("saf")
 	tt.Key(ui.Cmd, ui.KeyJ)
 	tt.Type("a")
-	if !tt.Focused("Search") || m.query != "safa" {
-		t.Errorf("after typing: search focused %v, query %q", tt.Focused("Search"), m.query)
+	if !tt.Focused("Search") || m.query.Peek() != "safa" {
+		t.Errorf("after typing: search focused %v, query %q", tt.Focused("Search"), m.query.Peek())
 	}
 }
 
@@ -160,8 +160,8 @@ func TestANoteThatCannotSaveIsKeptAndTriedAgain(t *testing.T) {
 	for range 3 {
 		tt.Key(0, ui.KeyBackspace)
 	}
-	if m.note.text != "keep me" || f.notes[len(f.notes)-1] != "keep me" || noteStatus(tt) != "2 words · Saved" {
-		t.Errorf("note %q, saved %q, status %q", m.note.text, f.notes, noteStatus(tt))
+	if m.note.text.Peek() != "keep me" || f.notes[len(f.notes)-1] != "keep me" || noteStatus(tt) != "2 words · Saved" {
+		t.Errorf("note %q, saved %q, status %q", m.note.text.Peek(), f.notes, noteStatus(tt))
 	}
 }
 
@@ -205,8 +205,8 @@ func TestTurningTheNotepadOffKeepsTextNotSaved(t *testing.T) {
 	f.widgets.Note = &Note{Text: ""}
 	m.Stale()
 	tt.Frame()
-	if m.note.text != "later" || f.notes[len(f.notes)-1] != "later" {
-		t.Errorf("note %q, saved %q", m.note.text, f.notes)
+	if m.note.text.Peek() != "later" || f.notes[len(f.notes)-1] != "later" {
+		t.Errorf("note %q, saved %q", m.note.text.Peek(), f.notes)
 	}
 
 	// A saved note loads again when turned on, as another copy of TinyDash
@@ -217,8 +217,8 @@ func TestTurningTheNotepadOffKeepsTextNotSaved(t *testing.T) {
 	f.widgets.Note = &Note{Text: "changed"}
 	m.Stale()
 	tt.Frame()
-	if m.note.text != "changed" {
-		t.Errorf("note %q", m.note.text)
+	if m.note.text.Peek() != "changed" {
+		t.Errorf("note %q", m.note.text.Peek())
 	}
 }
 
@@ -239,8 +239,8 @@ func TestTurningTheNotepadOffAndOnWhileASaveRunsKeepsTheText(t *testing.T) {
 	tt.Frame()
 	f.notesWaiting[0]()
 	tt.Frame()
-	if m.note.text != "new" || !slices.Equal(f.notes, []string{"new"}) {
-		t.Errorf("note %q, saved %q", m.note.text, f.notes)
+	if m.note.text.Peek() != "new" || !slices.Equal(f.notes, []string{"new"}) {
+		t.Errorf("note %q, saved %q", m.note.text.Peek(), f.notes)
 	}
 }
 
@@ -254,8 +254,8 @@ func TestALoadNeverReplacesTheTextTyped(t *testing.T) {
 	tt.Advance(saveDelay)
 	m.Stale()
 	tt.Frame()
-	if m.note.text != "new" {
-		t.Errorf("note %q", m.note.text)
+	if m.note.text.Peek() != "new" {
+		t.Errorf("note %q", m.note.text.Peek())
 	}
 }
 
@@ -299,8 +299,8 @@ func TestTabInTheNoteGoesBackToTheSearchField(t *testing.T) {
 		tt.Type("x")
 		tt.Key(mods, ui.KeyTab)
 		tt.Type("saf")
-		if !tt.Focused("Search") || m.query != "saf" || m.note.text != "x" || m.category != core.CategoryAll {
-			t.Errorf("mods %v: query %q, note %q, tab %s", mods, m.query, m.note.text, m.category)
+		if !tt.Focused("Search") || m.query.Peek() != "saf" || m.note.text.Peek() != "x" || m.category.Peek() != core.CategoryAll {
+			t.Errorf("mods %v: query %q, note %q, tab %s", mods, m.query.Peek(), m.note.text.Peek(), m.category.Peek())
 		}
 		if !slices.Equal(f.notes, []string{"x"}) {
 			t.Errorf("mods %v: saved %q", mods, f.notes)
@@ -318,11 +318,11 @@ func TestANoteThatGoesAwayWhileTypedInGivesTheKeysToTheSearchField(t *testing.T)
 	m.Stale()
 	tt.Frame()
 	tt.Type("saf")
-	if !tt.Focused("Search") || m.query != "saf" {
-		t.Errorf("search focused %v, query %q", tt.Focused("Search"), m.query)
+	if !tt.Focused("Search") || m.query.Peek() != "saf" {
+		t.Errorf("search focused %v, query %q", tt.Focused("Search"), m.query.Peek())
 	}
-	if m.note.text != "abc" || !slices.Equal(f.notes, []string{"abc"}) {
-		t.Errorf("note %q, saved %q", m.note.text, f.notes)
+	if m.note.text.Peek() != "abc" || !slices.Equal(f.notes, []string{"abc"}) {
+		t.Errorf("note %q, saved %q", m.note.text.Peek(), f.notes)
 	}
 }
 

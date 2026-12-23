@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/jewei/tinydash/internal/ui/kit"
 )
 
 // saveDelay is how long typing pauses before the note saves.
@@ -20,24 +20,30 @@ type notepad struct {
 	// text is the note as the field shows it. Once loaded, only the field
 	// changes it: a load that read tinydash.db before a save landed would
 	// bring back older text.
-	text   string
+	text   *ui.Signal[string]
 	loaded bool
 	// unsaved: text has changes that no save has sent yet.
-	unsaved bool
-	// saveAt is when the pause in typing ends and the note saves, or zero.
-	saveAt time.Time
+	unsaved *ui.Signal[bool]
+	// cancelPause ends the wait for a pause in typing, after which the note
+	// saves.
+	cancelPause func()
 	// One save runs at a time, so an older text never lands last. saving
 	// is set while it runs; again asks for one more save when it ends.
-	saving, again bool
+	saving *ui.Signal[bool]
+	again  bool
 	// failure is why the last save failed, until the next edit.
-	failure string
-	field   ui.Handle
-	// focused and shown are as the last frame had them, so the view sees
-	// the user leave the note and the pane close or come back.
-	focused, shown bool
-	// reveal is set in the frame the note gets the keyboard: the pane
-	// scrolls, and the note may be below its fold.
-	reveal bool
+	failure *ui.Signal[string]
+	// field is the note on screen, or nil, and focused whether it has the
+	// keyboard.
+	field   *ui.TextAreaElement
+	focused *ui.Signal[bool]
+}
+
+func newNotepad() notepad {
+	return notepad{
+		text: ui.NewSignal(""), unsaved: ui.NewSignal(false), saving: ui.NewSignal(false),
+		failure: ui.NewSignal(""), focused: ui.NewSignal(false), cancelPause: func() {},
+	}
 }
 
 // takeNote takes the note of a widget load.
@@ -48,56 +54,67 @@ func (m *Model) takeNote(n *Note) {
 		// save running, loads again when it is turned on. Otherwise it
 		// keeps its text: a load may have read the note before the save
 		// landed, and a note not saved shows and saves again then.
-		if !m.note.unsaved && !m.note.saving {
+		if !m.note.unsaved.Peek() && !m.note.saving.Peek() {
 			m.note.loaded = false
 		}
 	case n.Err == nil && !m.note.loaded:
-		m.note.text, m.note.loaded = n.Text, true
+		m.note.text.Set(n.Text)
+		m.note.loaded = true
 	}
 }
 
-// showsNote reports whether the note's field is on screen.
+// showsNote reports whether the note's field is on screen, or under the
+// full JSON view.
 func (m *Model) showsNote() bool {
-	n := m.widgets.Note
-	return m.showsWidgets() && n != nil && n.Err == nil
+	n := m.widgets.Get().Note
+	return n != nil && n.Err == nil && m.showsWidgets()
+}
+
+// noteProblem is why the note cannot show while the Notepad is on, or "".
+func (m *Model) noteProblem() string {
+	if n := m.widgets.Get().Note; n != nil && n.Err != nil {
+		return "Could not read the note. " + n.Err.Error()
+	}
+	return ""
 }
 
 // focusNote moves the keyboard to the note, or to the search field when the
 // note does not show (Mod+J).
 func (m *Model) focusNote() {
-	if m.showsNote() {
-		// The full JSON view covers the note, so typing would go to a
-		// hidden field.
-		m.jsonFor = ""
-		m.note.field.Focus()
+	if !m.showsNote() {
+		m.focusSearch()
 		return
 	}
-	m.input.Focus()
+	// The full JSON view covers the note.
+	m.jsonFor.Set("")
+	ui.Flush()
+	m.note.field.Focus()
 }
 
 // leaveNote moves the keyboard to the search field (Mod+J, Escape, Tab, or
-// Shift+Tab in the note). The next frame sees the note lose it, and saves.
-func (m *Model) leaveNote() { m.input.Focus() }
+// Shift+Tab in the note). The note saves as it loses it.
+func (m *Model) leaveNote() { m.focusSearch() }
 
 // saveNote sends the note to save, if it has changes no save has sent.
 // While a save runs, it waits for that one to end.
 func (m *Model) saveNote() {
-	m.note.saveAt = time.Time{}
-	if !m.note.unsaved {
+	m.note.cancelPause()
+	if !m.note.unsaved.Peek() {
 		return
 	}
-	if m.note.saving {
+	if m.note.saving.Peek() {
 		m.note.again = true
 		return
 	}
-	m.note.unsaved, m.note.saving = false, true
-	m.backend.SaveNote(m.note.text, func(err error) {
-		m.note.saving = false
+	m.note.unsaved.Set(false)
+	m.note.saving.Set(true)
+	m.backend.SaveNote(m.note.text.Peek(), func(err error) {
+		m.note.saving.Set(false)
 		if err != nil {
-			m.note.unsaved = true
-			m.note.failure = err.Error()
+			m.note.unsaved.Set(true)
+			m.note.failure.Set(err.Error())
 		} else {
-			m.note.failure = ""
+			m.note.failure.Set("")
 		}
 		// A save asked for while this one ran has newer text to send.
 		if m.note.again {
@@ -107,70 +124,74 @@ func (m *Model) saveNote() {
 	})
 }
 
-// noteFrame saves the note as the frame finds the user left it, the pane
-// closed, or the pause in typing ended, and tries a failed save again as
-// the pane comes back. inNote is whether the note has the keyboard.
-func (m *Model) noteFrame(c *ui.Context, inNote bool) {
-	shown := m.showsNote()
-	left := m.note.focused && !inNote
-	closed := m.note.shown && !shown
-	back := !m.note.shown && shown
-	if left || closed || back {
-		m.saveNote()
-	}
-	// A note that closes with the keyboard, as when a load cannot read
-	// it, leaves no field to type in: the search field takes the keys.
-	if m.note.focused && closed && !m.overlay() {
-		m.input.Focus()
-	}
-	if !m.note.saveAt.IsZero() {
-		if wait := m.note.saveAt.Sub(c.Now()); wait > 0 {
-			c.After(wait)
-		} else {
+// followNote saves the note as the pane closes, and tries a failed save
+// again as the pane comes back. Hidden saves it as the launcher hides.
+func (m *Model) followNote() {
+	type noteState struct{ launcher, note bool }
+	ui.Watch(func() noteState { return noteState{m.shown.Get(), m.showsNote()} }, func(now, was noteState) {
+		if now.launcher && now.note != (was.launcher && was.note) {
 			m.saveNote()
 		}
-	}
-	m.note.reveal = inNote && !m.note.focused
-	m.note.focused, m.note.shown = inNote, shown
+	})
 }
 
-// notepadCard shows the note, or why it could not be read.
-func (m *Model) notepadCard(c *ui.Context, p kit.Palette, n Note) {
-	if n.Err != nil {
-		card(c, p, "Notepad", func() {
-			ui.Text(c, "Could not read the note. "+n.Err.Error()).FontSize(12).TextColor(p.Muted)
-		})
-		return
+// noteFocused notes that the note got or lost the keyboard. Leaving it
+// saves it.
+func (m *Model) noteFocused(on bool) {
+	m.note.focused.Set(on)
+	if !on {
+		m.saveNote()
 	}
-	note := ui.Column(c).Grow(1).Padding(10, 12).Gap(6).Radius(10).Border(1, p.Rule).Background(p.Paper).
-		Role(ui.RoleGroup).Label("Notepad")
-	// The pane scrolls, so nothing else stops a long note from growing it:
-	// the note is at most as tall as the pane holds, and scrolls inside.
-	if room := m.paneRoom - 2*panePadding; room > 0 {
-		note.MaxHeight(room)
-	}
-	if m.note.reveal {
-		note.ScrollIntoView()
-	}
-	note.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "Notepad").FontSize(12).FontWeight(600).TextColor(p.Muted)
-			keyCaps(c, p, modKey, "J")
-			ui.Box(c).Grow(1)
-			ui.Text(c, wordCount(m.note.text)+" · "+m.note.status()).FontSize(12).TextColor(p.Muted).
-				SingleLine().Role(ui.RoleStatus)
-		})
-		field := ui.TextAreaBase(c, &m.note.text).Bind(&m.note.field).Grow(1).MinHeight(40).
-			TextColor(p.Ink).Placeholder("Jot something down…").Label("Notepad")
-		if field.Changed() {
-			m.note.unsaved = true
-			m.note.failure = ""
-			m.note.saveAt = c.Now().Add(saveDelay)
-			// A frame as the pause ends, which saves.
-			c.After(saveDelay)
+}
+
+// noteEdited saves the note once typing pauses.
+func (m *Model) noteEdited() {
+	m.note.unsaved.Set(true)
+	m.note.failure.Set("")
+	m.note.cancelPause()
+	m.note.cancelPause = ui.Current().After(saveDelay, m.saveNote)
+}
+
+// notepadCard shows the note, at most as tall as room: the pane scrolls, so
+// nothing else stops a long note from growing it.
+func (m *Model) notepadCard(room func() float32) {
+	c := ui.Current()
+	note := ui.Column().Role(ui.RoleGroup).Label("Notepad")
+	note.Style(cardStyle, s.Grow(1), s.MaxHeight(func() s.Length {
+		if h := room(); h > 0 {
+			return s.Px(h)
 		}
-		if m.note.failure != "" {
-			ui.Text(c, m.note.failure).FontSize(12).TextColor(p.Danger).Role(ui.RoleAlert)
+		return s.Percent(100)
+	})).Children(func() {
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			ui.Text("Notepad").Style(hintText, s.FontWeight(600))
+			keyCaps(modKey, "J")
+			ui.Spacer()
+			ui.Text(func() string { return wordCount(m.note.text.Get()) + " · " + m.note.status() }).
+				Role(ui.RoleStatus).Style(hintText, s.SingleLine(true))
+		})
+		m.note.field = ui.TextAreaBase(m.note.text).OnChange(m.noteEdited).Placeholder("Jot something down…")
+		m.note.field.Label("Notepad").OnFocus(func(on bool) {
+			m.noteFocused(on)
+			if on {
+				// The note may be below the pane's fold.
+				note.ScrollIntoView(ui.ScrollIntoViewOptions{})
+			}
+		}).Style(s.Grow(1), s.MinHeight(40), s.TextColor(p.Ink))
+		ui.DynamicOn(m.note.failure.Get, func(failure string) {
+			if failure != "" {
+				ui.Text(failure).Role(ui.RoleAlert).Style(hintText, alertText)
+			}
+		})
+	})
+	// A note that closes with the keyboard, as when a load cannot read it,
+	// leaves no field to type in: the search field takes the keys.
+	ui.OnCleanup(func() {
+		if m.note.focused.Peek() {
+			c.Post(func() {
+				m.noteFocused(false)
+				m.focusInput()
+			})
 		}
 	})
 }
@@ -179,9 +200,9 @@ func (m *Model) notepadCard(c *ui.Context, p kit.Palette, n Note) {
 // under the note.
 func (n *notepad) status() string {
 	switch {
-	case n.failure != "":
+	case n.failure.Get() != "":
 		return "Not saved"
-	case n.unsaved || n.saving:
+	case n.unsaved.Get() || n.saving.Get():
 		return "Saving…"
 	}
 	return "Saved"

@@ -1,9 +1,11 @@
 package launcher
 
 import (
+	"reflect"
 	"strings"
 
 	"github.com/egoist/mygo/i18n"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jewei/tinydash/internal/core"
 	"github.com/jewei/tinydash/internal/engine"
@@ -26,77 +28,111 @@ var answers = map[core.Kind]bool{
 // where the widget pane does not.
 func (m *Model) showsDetails() bool { return !m.showsWidgets() && len(m.rows()) > 0 }
 
-// loadDetails asks for the selected result's details when the selection
-// changed, or a search ran since the last ask. Only the latest load shows.
-func (m *Model) loadDetails() {
-	var want core.ID
-	if r, ok := m.selectedRow(); ok && m.showsDetails() && loadsDetails[r.Kind] {
-		want = r.ID
+// loadedDetails are the details that a load gave of a result, if it has
+// any.
+type loadedDetails struct {
+	of      core.ID
+	details Details
+	ok      bool
+}
+
+func sameDetails(a, b loadedDetails) bool {
+	return a.of == b.of && a.ok == b.ok && a.details.Image == b.details.Image && reflect.DeepEqual(a.details.Details, b.details.Details)
+}
+
+// wantedDetails says which details the pane needs: another result, or a
+// search since the last load, asks for a new one.
+type wantedDetails struct {
+	id     core.ID
+	search int
+}
+
+func (m *Model) wantedDetails() wantedDetails {
+	if r, ok := m.selectedRow(); ok && m.shown.Get() && m.showsDetails() && loadsDetails[r.Kind] {
+		return wantedDetails{r.ID, m.searches.Get()}
 	}
-	if want == m.detailsWanted && !m.detailsStale {
-		return
-	}
-	m.detailsWanted, m.detailsStale = want, false
+	return wantedDetails{}
+}
+
+// loadDetails asks for the wanted details. Only the latest load shows.
+func (m *Model) loadDetails(want wantedDetails) {
 	m.detailLoads++
-	if want == "" {
+	if want.id == "" {
 		return
 	}
 	load := m.detailLoads
-	m.backend.Details(want, func(d Details, ok bool) {
+	m.backend.Details(want.id, func(d Details, ok bool) {
 		if load == m.detailLoads {
-			m.detailsOf, m.details, m.hasDetails = want, d, ok
+			m.details.Set(loadedDetails{want.id, d, ok})
 		}
 	})
 }
 
 // detailsPane shows the selected result large: its icon, kind, title, and
 // subtitle, what the backend loaded of it, and every action.
-func (m *Model) detailsPane(c *ui.Context, p kit.Palette) {
-	r, _ := m.selectedRow()
-	loaded := m.hasDetails && m.detailsOf == r.ID
-	ui.Scroll(c).Grow(9).Padding(20).Gap(16).Background(p.Raised).BorderWidth(0, 0, 0, 1).BorderColor(p.Rule).
-		Role(ui.RoleRegion).Label("Details").Children(func() {
-		ui.Column(c).Gap(8).AlignItems(ui.Start).Children(func() {
-			m.icon(c, p, r, 56)
-			ui.Text(c, strings.ToUpper(kinds[r.Kind].label)).FontSize(11).FontWeight(600).TextColor(p.Muted)
+func (m *Model) detailsPane() {
+	part(func() *core.Result {
+		if r, ok := m.selectedRow(); ok {
+			return &r
+		}
+		return nil
+	}, m.resultDetails)
+}
+
+var (
+	detailsStyle = s.Of(s.Grow(9), s.Padding(20), s.Gap(16), s.Background(p.Raised), s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Rule))
+	detailsText  = s.Of(s.MaxHeight(220), s.Padding(12), s.Radius(6), s.BorderWidth(1), s.BorderColor(p.Rule), s.Background(p.Paper))
+	detailsRun   = s.Of(s.Padding(6, 8), s.Radius(6), s.Justify(s.Start), s.Hover(s.Background(p.Hover)))
+)
+
+func (m *Model) resultDetails(r core.Result) {
+	loaded := ui.NewMemoFunc(func() loadedDetails {
+		if d := m.details.Get(); d.ok && d.of == r.ID {
+			return d
+		}
+		return loadedDetails{}
+	}, sameDetails)
+	ui.ScrollView().Role(ui.RoleRegion).Label("Details").Style(detailsStyle).Children(func() {
+		ui.Column().Style(s.Gap(8), s.Align(s.Start)).Children(func() {
+			m.icon(r, 56)
+			ui.Text(strings.ToUpper(kinds[r.Kind].label)).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(p.Muted))
 			// A copied text's title is its first line, which the text below
 			// shows; until the text loads, the title stays hidden too, so
 			// it never flashes and goes.
-			if r.Kind != core.KindClipboard || loaded && m.details.Kind != engine.DetailsText {
-				title := ui.Text(c, r.Title).FontSize(26).TextColor(p.Ink)
+			ui.Show(func() bool {
+				return r.Kind != core.KindClipboard || loaded.Get().ok && loaded.Get().details.Kind != engine.DetailsText
+			}, func() {
+				look := s.Of(s.FontSize(26), s.Font(kit.DisplayFont))
 				switch {
 				case r.Kind == core.KindPassword:
-					title.FontSize(20)
+					look = s.FontSize(20)
 				case answers[r.Kind]:
-					title.FontWeight(600)
-				default:
-					title.Font(kit.DisplayFont)
+					look = s.Of(s.FontSize(26), s.FontWeight(600))
 				}
-			}
+				ui.Text(r.Title).Style(s.TextColor(p.Ink), look)
+			})
 			if r.Subtitle != "" {
-				ui.Text(c, r.Subtitle).TextColor(p.Muted)
+				ui.Text(r.Subtitle).Style(s.TextColor(p.Muted))
 			}
 		})
-		if loaded {
-			m.loadedDetails(c, p, m.details)
-		}
-		ui.Box(c).Grow(1)
-		ui.Column(c).Gap(2).AlignItems(ui.Stretch).Children(func() {
+		ui.Dynamic(func() {
+			if d := loaded.Get(); d.ok {
+				showDetails(d.details)
+			}
+		})
+		ui.Spacer()
+		ui.Column().Style(s.Gap(2)).Children(func() {
 			for i, ra := range r.Actions {
-				b := ui.ButtonBase(c).Padding(6, 8).Radius(6).Justify(ui.Start).Label(ra.Label)
-				if b.Hovered() && !m.running {
-					b.Background(p.Hover)
-				}
-				b.Disabled(m.running).Children(func() {
-					ui.Row(c).Grow(1).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, ra.Label).TextColor(p.Ink).Grow(1)
-						if keys := shortcutFor(ra.Action, i); keys != nil {
-							keyCaps(c, p, keys...)
-						}
-					})
-				}).OnClick(func() {
+				ui.ButtonBase().Label(ra.Label).Disabled(m.running).OnClick(func() {
 					m.runResult(r, i)
 					m.focusInput()
+				}).Style(detailsRun).Children(func() {
+					ui.Row().Style(s.Grow(1), s.Gap(8), s.Align(s.Center)).Children(func() {
+						ui.Text(ra.Label).Style(s.TextColor(p.Ink), s.Grow(1))
+						if keys := shortcutFor(ra.Action, i); keys != nil {
+							keyCaps(keys...)
+						}
+					})
 				})
 			}
 		})
@@ -107,42 +143,51 @@ func (m *Model) detailsPane(c *ui.Context, p kit.Palette) {
 // app; a wide one also fits detailsImageWidth.
 const detailsImageHeight, detailsImageWidth = 220, 300
 
-func (m *Model) loadedDetails(c *ui.Context, p kit.Palette, d Details) {
+func showDetails(d Details) {
 	switch d.Kind {
 	case engine.DetailsText:
-		ui.Scroll(c).MaxHeight(220).Padding(12).Radius(6).Border(1, p.Rule).Background(p.Paper).Children(func() {
-			ui.Text(c, d.Text).FontSize(12).TextColor(p.Ink)
+		ui.ScrollView().Style(detailsText).Children(func() {
+			ui.Text(d.Text).Style(s.FontSize(12), s.TextColor(p.Ink))
 		})
 	case engine.DetailsImage:
 		if d.Image == nil || d.Width == 0 || d.Height == 0 {
 			return
 		}
 		scale := min(1, float32(detailsImageHeight)/float32(d.Height), float32(detailsImageWidth)/float32(d.Width))
-		ui.Image(c, d.Image).Size(float32(d.Width)*scale, float32(d.Height)*scale).Radius(6).Border(1, p.Rule)
+		ui.Image(d.Image).Style(s.Width(float32(d.Width)*scale), s.Height(float32(d.Height)*scale), s.Radius(6), s.BorderWidth(1), s.BorderColor(p.Rule))
 	case engine.DetailsFiles:
-		ui.Column(c).Gap(2).Role(ui.RoleList).Label("Copied files").Children(func() {
+		ui.Column().Role(ui.RoleList).Label("Copied files").Style(s.Gap(2)).Children(func() {
 			for _, path := range d.Paths {
-				ui.Text(c, path).FontSize(12).TextColor(p.Ink).Role(ui.RoleListItem)
+				ui.Text(path).Role(ui.RoleListItem).Style(s.FontSize(12), s.TextColor(p.Ink))
 			}
 		})
 	case engine.DetailsFile:
 		f := d.File
-		ui.Column(c).Gap(4).Children(func() {
-			fact(c, p, "Where", f.Path)
+		ui.Column().Style(s.Gap(4)).Children(func() {
+			fact("Where", f.Path)
 			if !f.IsDir {
-				fact(c, p, "Size", formatBytes(uint64(max(f.Size, 0))))
+				fact("Size", formatBytes(uint64(max(f.Size, 0))))
 			}
 			if !f.Modified.IsZero() {
-				locale := c.Region().FormatLocale(c.Locale())
-				fact(c, p, "Modified", i18n.FormatDate(locale, f.Modified.Local(), i18n.DateOptions{Date: i18n.ShortStyle, Time: i18n.MediumStyle}))
+				locale := userLocale()
+				fact("Modified", func() string {
+					return i18n.FormatDate(locale(), f.Modified.Local(), i18n.DateOptions{Date: i18n.ShortStyle, Time: i18n.MediumStyle})
+				})
 			}
 		})
 	}
 }
 
-func fact(c *ui.Context, p kit.Palette, name, value string) {
-	ui.Row(c).Gap(12).Children(func() {
-		ui.Text(c, name).FontSize(12).TextColor(p.Muted).Width(64)
-		ui.Text(c, value).FontSize(12).TextColor(p.Ink).Grow(1).Shrink(1)
+func fact[V ui.StringValue](name string, value V) {
+	ui.Row().Style(s.Gap(12)).Children(func() {
+		ui.Text(name).Style(s.FontSize(12), s.TextColor(p.Muted), s.Width(64))
+		ui.Text(value).Style(s.FontSize(12), s.TextColor(p.Ink), s.Grow(1), s.Shrink(1))
 	})
+}
+
+// userLocale reads the user's regional formats, as a binding follows them.
+func userLocale() func() string {
+	c := ui.Current()
+	region := c.Region()
+	return func() string { return region.Get().FormatLocale(c.Locale()) }
 }

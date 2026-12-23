@@ -25,35 +25,14 @@ func (d *desktop) LaunchApp(path string) error {
 
 func (d *desktop) OpenPath(path string) error { return mygo.Shell.OpenPath(path) }
 
-func (d *desktop) Reveal(path string) error {
-	mygo.Shell.ShowItemInFolder(path)
-	return nil
-}
+func (d *desktop) Reveal(path string) error { return mygo.Shell.RevealItem(path) }
 
 func (d *desktop) OpenURL(url string) error { return mygo.Shell.OpenExternal(url) }
 
-// secretMarkers ask clipboard managers to skip a copy on Windows and Linux,
-// as arboard's exclude_from_history did for the Rust app. macOS takes its
-// marker in platform.WriteSecretText.
-var secretMarkers = []transfer.Representation{
-	transfer.Bytes("ExcludeClipboardContentFromMonitorProcessing", nil),
-	transfer.Bytes("CanIncludeInClipboardHistory", []byte{0, 0, 0, 0}),
-	transfer.Bytes("CanUploadToCloudClipboard", []byte{0, 0, 0, 0}),
-	transfer.Bytes("x-kde-passwordManagerHint", []byte("secret")),
-}
-
+// WriteText copies text. A secret, such as a generated password, carries the
+// marks that ask clipboard managers and synced clipboards to skip it.
 func (d *desktop) WriteText(text string, secret bool) error {
-	if !secret {
-		return mygo.Clipboard.Write(transfer.TextData(text))
-	}
-	var handled bool
-	var err error
-	mygo.RunOnMain(func() { handled, err = platform.WriteSecretText(text) })
-	if handled || err != nil {
-		return err
-	}
-	reps := append([]transfer.Representation{transfer.Bytes(transfer.Text, []byte(text))}, secretMarkers...)
-	return mygo.Clipboard.Write(transfer.New(transfer.NewItem(reps...)))
+	return mygo.Clipboard.Write(transfer.TextData(text), mygo.ClipboardOptions{Concealed: secret})
 }
 
 func (d *desktop) WriteClip(content clipboard.Content) error {

@@ -3,6 +3,7 @@ package launcher
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/jewei/tinydash/internal/core"
@@ -222,15 +223,36 @@ func always(results ...core.Result) func(string, core.Category) []core.Result {
 	return func(string, core.Category) []core.Result { return results }
 }
 
+// testStart is about when the clock of a tester starts, which only the test
+// moves.
+var testStart = time.Unix(1_000_000, 0)
+
 // open starts a launcher over f in a tester, as the panel shows.
 func open(t *testing.T, f *fake) (*Model, *ui.Tester) {
 	t.Helper()
 	m := New(f)
+	m.shown.Set(true)
 	tt := ui.NewTester(m.View, 760, 480)
+	t.Cleanup(func() { wantSound(t, tt) })
 	if !tt.Focused("Search") {
 		t.Fatal("the search field has no focus as the launcher opens")
 	}
 	return m, tt
+}
+
+// wantSound checks that the view follows its signals as mygo asks: nothing
+// is read where a change would not reach it, and nothing is written from an
+// effect.
+func wantSound(t *testing.T, tt *ui.Tester) {
+	t.Helper()
+	for name, found := range map[string][]string{
+		"reads that nothing follows": tt.Untracked(), "effects that follow nothing": tt.StaticEffects(),
+		"writes from an effect": tt.OwnedWrites(), "memos read after they went": tt.DisposedMemos(),
+	} {
+		if len(found) > 0 {
+			t.Errorf("%s: %q", name, found)
+		}
+	}
 }
 
 func click(t *testing.T, tt *ui.Tester, name string) {
@@ -255,7 +277,7 @@ func wantRuns(t *testing.T, f *fake, want ...ran) {
 // selected is the accessible name of the selected result row.
 func selectedRow(tt *ui.Tester, names ...string) string {
 	for _, name := range names {
-		if info, ok := tt.AccessByRole(ui.RoleOption, name); ok && info.Selected {
+		if info, ok := tt.AccessByRole(ui.RoleListItem, name); ok && info.Selected {
 			return name
 		}
 	}
@@ -270,16 +292,16 @@ func pressButton(t *testing.T, tt *ui.Tester, name string) {
 	if !ok {
 		t.Fatalf("no button %q", name)
 	}
-	tt.ClickAt(b.Bounds.X+b.Bounds.W/2, b.Bounds.Y+b.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: b.Bounds.X + b.Bounds.W/2, Y: b.Bounds.Y + b.Bounds.H/2})
 }
 
 // chooseItem clicks the item of the open actions menu with that label: the
 // details pane has a button with the same words.
 func chooseItem(t *testing.T, tt *ui.Tester, label string) {
 	t.Helper()
-	b, ok := tt.AccessByRole(ui.RoleOption, label)
+	b, ok := tt.AccessByRole(ui.RoleListItem, label)
 	if !ok {
 		t.Fatalf("no menu item %q", label)
 	}
-	tt.ClickAt(b.Bounds.X+b.Bounds.W/2, b.Bounds.Y+b.Bounds.H/2)
+	tt.ClickAt(ui.Point{X: b.Bounds.X + b.Bounds.W/2, Y: b.Bounds.Y + b.Bounds.H/2})
 }

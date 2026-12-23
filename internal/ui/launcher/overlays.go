@@ -3,6 +3,7 @@ package launcher
 import (
 	"strings"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jewei/tinydash/internal/ui/kit"
 )
@@ -11,76 +12,112 @@ import (
 // native menus: the panel never becomes the key window, and a window or
 // menu of its own would take the keyboard from it.
 
-// menuView is the actions menu above the footer. It takes no backdrop, so
-// a press on a tab closes it and goes on to the tab.
-func (m *Model) menuView(c *ui.Context, p kit.Palette, actions ui.Element) {
-	mn := m.menu
-	ui.Overlay(c, func() {
-		panel := ui.Column(c).Absolute().Right(16).Bottom(48).Width(320).MaxHeight(320).Clip().
-			Border(1, p.Border).Radius(10).Background(p.Paper).Shadow(0, 12, 40, 0, p.Shadow).
-			Role(ui.RoleDialog).Label("Actions").ObserveInput(m.observe)
-		panel.Children(func() {
-			filter := ui.TextInputBase(c, &mn.filter).AutoFocus().Padding(12).
-				Placeholder("Search actions").Label("Search actions")
-			filter.OnTextKey(m.menuKey)
-			if filter.Changed() {
-				m.filterMenu()
-			}
-			ui.Divider(c)
-			items := mn.visible()
-			ui.Column(c).Padding(4).Role(ui.RoleListBox).Label("Actions").Children(func() {
-				for i, item := range items {
-					m.menuRow(c, p, item, i)
-				}
-			})
-			if len(items) == 0 {
-				ui.Text(c, "No matching actions").Padding(0, 12, 8, 12).TextColor(p.Muted).Role(ui.RoleStatus)
-			}
-		})
-		if panel.PressedOutside() && !actions.Hovered() {
-			m.closeMenu()
+// top is what covers the launcher and takes the keyboard: a dialog, else
+// the menu, else nil.
+func (m *Model) top() any {
+	if cf := m.confirm.Get(); cf != nil {
+		return cf
+	}
+	if d := m.alias.Get(); d != nil {
+		return d
+	}
+	if d := m.hotkey.Get(); d != nil {
+		return d
+	}
+	if mn := m.menu.Get(); mn != nil {
+		return mn
+	}
+	return nil
+}
+
+// overlays shows what is on top. actions is the button that opens the menu.
+func (m *Model) overlays(actions ui.Element) {
+	ui.DynamicOn(m.top, func(top any) {
+		switch top := top.(type) {
+		case *confirmation:
+			m.confirmView(top)
+		case *aliasDialog:
+			m.aliasView(top)
+		case *hotkeyDialog:
+			m.hotkeyView(top)
+		case *menu:
+			m.menuView(top, actions)
 		}
 	})
 }
 
-func (m *Model) menuRow(c *ui.Context, p kit.Palette, item menuItem, i int) {
-	chosen := i == m.menu.active
-	row := ui.Row(c).Padding(6, 8).Radius(6).Gap(8).AlignItems(ui.Center).
-		Role(ui.RoleOption).Label(item.label).AccessSelected(chosen)
-	ink, weight := p.Ink, 400
-	if chosen {
-		row.Background(p.Selected)
-		ink, weight = p.SelectedInk, 600
-	}
-	// As in a native menu, the item under the pointer is the active one.
-	row.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Kind == ui.InputPointerMove && m.menu != nil {
-			m.menu.active = i
-		}
-		return false
+var floating = s.Of(s.BorderWidth(1), s.BorderColor(p.Border), s.Radius(10), s.Background(p.Paper), s.Shadow(s.BoxShadow{Y: 12, Blur: 40, Color: p.Shadow}))
+
+var (
+	menuStyle   = s.Of(floating, s.Width(320), s.MaxHeight(320), s.Overflow(s.Clip))
+	menuRow     = s.Of(s.Padding(6, 8), s.Radius(6), s.Gap(8), s.Align(s.Center))
+	dialogBack  = s.Of(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Right(0), s.Bottom(0), s.Background(p.Backdrop), s.Justify(s.Center), s.Align(s.Center))
+	dialogBox   = s.Of(floating, s.Width(360), s.Padding(24), s.Gap(16))
+	buttonRow   = s.Of(s.Gap(8), s.Justify(s.End))
+	recorderBox = s.Of(s.MinWidth(140), s.Height(32), s.Padding(0, 12), s.Radius(6), s.BorderWidth(1), s.BorderColor(p.Border), s.Background(p.Field), s.Justify(s.Center), s.Align(s.Center))
+	alertText   = s.TextColor(p.Danger)
+	hintText    = s.Of(s.FontSize(12), s.TextColor(p.Muted))
+)
+
+// menuView is the actions menu above the footer. It takes no backdrop, so
+// a press on a tab closes it and goes on to the tab. The Actions button is
+// not outside it, so a press there toggles it.
+func (m *Model) menuView(mn *menu, actions ui.Element) {
+	ui.AttachTo(actions, ui.Placement{Side: ui.SideTop, Align: s.End, Offset: menuGap}, func(ui.Element) {
+		ui.Column().Role(ui.RoleDialog).Label("Actions").ObserveInput(m.observe).OnPressOutside(m.closeMenu).Style(menuStyle).Children(func() {
+			ui.TextInputBase(mn.filter).Placeholder("Search actions").
+				OnTextKey(func(k ui.TextKey) bool { return m.menuKey(mn, k) }).
+				OnChange(func() { mn.active.Set(0) }).AutoFocus().Label("Search actions").Style(s.Padding(12), s.NoShrink(true))
+			ui.Divider()
+			ui.ScrollView().Role(ui.RoleListBox).Label("Actions").Style(s.Padding(4)).Children(func() {
+				ui.For(mn.visible, func(item *menuItem) *menuItem { return item }, func(item *menuItem) { m.menuRow(mn, item) })
+			})
+			ui.Show(func() bool { return len(mn.visible.Get()) == 0 }, func() {
+				ui.Text("No matching actions").Role(ui.RoleStatus).Style(s.Padding(0, 12, 8, 12), s.TextColor(p.Muted))
+			})
+		})
 	})
-	row.Children(func() {
-		ui.Text(c, item.label).TextColor(ink).FontWeight(weight).Grow(1).SingleLine()
-		if item.keys != nil {
-			keyCaps(c, p, item.keys...)
+}
+
+// menuGap is the room between the Actions button and the menu.
+const menuGap = 17
+
+func (m *Model) menuRow(mn *menu, item *menuItem) {
+	chosen := func() bool { return mn.activeItem() == item }
+	row := ui.Row().Role(ui.RoleOption).Label(item.label).AccessSelected(chosen)
+	ui.Watch(chosen, func(now, _ bool) {
+		if now {
+			row.ScrollIntoView(ui.ScrollIntoViewOptions{NearestContainer: true})
 		}
-	}).OnClick(func() {
-		m.menu.active = i
-		m.chooseMenu()
+	})
+	// As in a native menu, the item under the pointer is the active one.
+	m.onPointed(row, func() {
+		for i, it := range mn.visible.Peek() {
+			if it == item {
+				mn.active.Set(i)
+			}
+		}
+	})
+	row.KeepFocus().OnClick(func() { m.chooseMenu(item) }).
+		Style(menuRow, s.When(chosen, s.Background(p.Selected))).Children(func() {
+		ui.Text(item.label).Style(s.Grow(1), s.SingleLine(true), selectedInk(chosen))
+		if item.keys != nil {
+			keyCaps(item.keys...)
+		}
 	})
 }
 
 // menuKey takes the menu's keys in its filter. A held Mod+K opened the
 // menu; its repeats must not close it again.
-func (m *Model) menuKey(k ui.TextKey) bool {
+func (m *Model) menuKey(mn *menu, k ui.TextKey) bool {
 	switch {
 	case k.Mods == 0 && k.Key == ui.KeyDown:
-		m.moveMenu(1)
+		mn.move(1)
 	case k.Mods == 0 && k.Key == ui.KeyUp:
-		m.moveMenu(-1)
+		mn.move(-1)
 	case k.Mods == 0 && k.Key == ui.KeyEnter:
 		if !m.repeat {
-			m.chooseMenu()
+			m.chooseMenu(mn.activeItem())
 		}
 	case k.Mods == 0 && k.Key == ui.KeyEscape, k.Mods == ui.Cmd && k.Key == ui.KeyK:
 		if !m.repeat {
@@ -96,27 +133,22 @@ func (m *Model) menuKey(k ui.TextKey) bool {
 
 // dialog draws a modal panel over the dimmed launcher. A press outside
 // dismisses it; Escape acts as the model's escape does, once while held.
-func (m *Model) dialog(c *ui.Context, p kit.Palette, role ui.Role, label string, dismiss func(), children func()) {
-	ui.Overlay(c, func() {
-		back := ui.Column(c).Absolute().Left(0).Top(0).Right(0).Bottom(0).
-			Background(p.Backdrop).Justify(ui.Center).AlignItems(ui.Center).Modal()
-		back.Children(func() {
-			panel := ui.Column(c).Width(360).Padding(24).Gap(16).Radius(10).Border(1, p.Border).
-				Background(p.Paper).Shadow(0, 12, 40, 0, p.Shadow).
-				Role(role).Label(label).ObserveInput(m.observe).Children(children)
-			if panel.PressedOutside() {
-				dismiss()
+func (m *Model) dialog(role ui.AccessRole, label string, dismiss func(), children func()) {
+	c := ui.Current()
+	ui.Overlay(func() {
+		ui.Column().Modal().OverlayShortcut(0, ui.KeyEscape, func() {
+			if !c.ShortcutRepeated() {
+				m.escape()
 			}
+		}).Style(dialogBack).Children(func() {
+			ui.Column().Role(role).Label(label).ObserveInput(m.observe).OnPressOutside(dismiss).Style(dialogBox).Children(children)
 		})
-		if back.OverlayShortcut(0, ui.KeyEscape) && !c.ShortcutRepeated() {
-			m.escape()
-		}
 	})
 }
 
 // button runs fn on a click or a new press of Enter or Space: a held Enter
 // opened the dialog, and its repeats must not answer it.
-func (m *Model) button(b ui.Element, disabled bool, fn func()) {
+func (m *Model) button(b ui.Element, disabled func() bool, fn func()) {
 	b.Disabled(disabled).OnClick(func() {
 		if !m.repeat {
 			fn()
@@ -124,24 +156,24 @@ func (m *Model) button(b ui.Element, disabled bool, fn func()) {
 	})
 }
 
-func (m *Model) confirmView(c *ui.Context, p kit.Palette) {
-	cf := m.confirm
-	m.dialog(c, p, ui.RoleAlertDialog, "Confirm", m.cancelConfirm, func() {
-		ui.Text(c, cf.action.Confirm)
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+func never() bool { return false }
+
+func (m *Model) confirmView(cf *confirmation) {
+	m.dialog(ui.RoleAlertDialog, "Confirm", m.cancelConfirm, func() {
+		ui.Text(cf.action.Confirm)
+		ui.Row().Style(buttonRow).Children(func() {
 			// Cancel comes first, so it has the focus and Enter is safe.
-			m.button(ui.Button(c, "Cancel"), false, m.cancelConfirm)
-			m.button(ui.Button(c, cf.action.Label).Background(p.Danger).TextColor(p.DangerInk), false, m.confirmPending)
+			m.button(ui.Button("Cancel").AutoFocus(), never, m.cancelConfirm)
+			m.button(ui.Button(cf.action.Label).Style(s.Background(p.Danger), s.TextColor(p.DangerInk), s.Hover(s.Background(p.Danger))), never, m.confirmPending)
 		})
 	})
 }
 
-func (m *Model) aliasView(c *ui.Context, p kit.Palette) {
-	d := m.alias
+func (m *Model) aliasView(d *aliasDialog) {
 	label := "Alias for " + d.title
-	m.dialog(c, p, ui.RoleDialog, label, m.cancelAlias, func() {
-		ui.Text(c, label)
-		ui.TextInput(c, &d.text).Bind(&m.aliasField).AutoFocus().Label(label).OnTextKey(func(k ui.TextKey) bool {
+	m.dialog(ui.RoleDialog, label, m.cancelAlias, func() {
+		ui.Text(label)
+		m.aliasField = ui.TextInput(&d.text).OnTextKey(func(k ui.TextKey) bool {
 			if k.Key != ui.KeyEnter || k.Mods != 0 {
 				return false
 			}
@@ -150,32 +182,37 @@ func (m *Model) aliasView(c *ui.Context, p kit.Palette) {
 			}
 			return true
 		})
-		if d.err != "" {
-			ui.Text(c, d.err).TextColor(p.Danger).Role(ui.RoleAlert)
-		}
-		ui.Text(c, "One word. Typing it puts this result first. Leave it empty to remove the alias.").FontSize(12).TextColor(p.Muted)
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-			m.button(ui.Button(c, "Cancel"), d.saving, m.cancelAlias)
-			m.button(ui.PrimaryButton(c, "Save Alias"), d.saving, m.saveAlias)
+		m.aliasField.AutoFocus().Label(label)
+		alert(d.err.Get)
+		ui.Text("One word. Typing it puts this result first. Leave it empty to remove the alias.").Style(hintText)
+		ui.Row().Style(buttonRow).Children(func() {
+			m.button(ui.Button("Cancel"), d.saving.Get, m.cancelAlias)
+			m.button(ui.PrimaryButton("Save Alias"), d.saving.Get, m.saveAlias)
 		})
 	})
 }
 
-func (m *Model) hotkeyView(c *ui.Context, p kit.Palette) {
-	d := m.hotkey
-	label := "Hotkey for " + d.title
-	m.dialog(c, p, ui.RoleDialog, label, m.closeHotkey, func() {
-		ui.Text(c, label)
-		m.recorder(c, p, d, label)
-		if err := d.rec.Err(); err != "" {
-			ui.Text(c, err).TextColor(p.Danger).Role(ui.RoleAlert)
+// alert shows a failure while there is one.
+func alert(text func() string) {
+	ui.DynamicOn(text, func(text string) {
+		if text != "" {
+			ui.Text(text).Role(ui.RoleAlert).Style(alertText)
 		}
-		ui.Text(c, "Press keys with a modifier, such as Control or Alt, or a function key. They run this result from any app. Escape stops recording.").FontSize(12).TextColor(p.Muted)
-		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+	})
+}
+
+func (m *Model) hotkeyView(d *hotkeyDialog) {
+	label := "Hotkey for " + d.title
+	m.dialog(ui.RoleDialog, label, m.closeHotkey, func() {
+		ui.Text(label)
+		m.recorder(d, label)
+		alert(d.rec.Err)
+		ui.Text("Press keys with a modifier, such as Control or Alt, or a function key. They run this result from any app. Escape stops recording.").Style(hintText)
+		ui.Row().Style(buttonRow).Children(func() {
 			if d.shortcut != "" {
-				m.button(ui.Button(c, "Remove Hotkey"), m.savingHotkey, func() { m.saveHotkey("") })
+				m.button(ui.Button("Remove Hotkey"), m.savingHotkey.Get, func() { m.saveHotkey("") })
 			}
-			m.button(ui.Button(c, "Close"), m.savingHotkey, m.closeHotkey)
+			m.button(ui.Button("Close"), m.savingHotkey.Get, m.closeHotkey)
 		})
 	})
 }
@@ -183,24 +220,16 @@ func (m *Model) hotkeyView(c *ui.Context, p kit.Palette) {
 // recorder takes every key while it records, so no key reaches the
 // launcher or the dialog's buttons; Escape, or leaving it, as for another
 // app, stops it. A click or a new press of Enter or Space starts it again.
-func (m *Model) recorder(c *ui.Context, p kit.Palette, d *hotkeyDialog, label string) {
-	name := label + ": None"
-	if d.rec.On() {
-		name = label + ": press the new keys, or Escape to cancel"
-	} else if d.shortcut != "" {
-		name = label + ": " + strings.Join(kit.DisplayKeys(d.shortcut, mac, kit.SuperName), " ")
-	}
-	edge := p.Border
-	if d.rec.On() {
-		edge = p.Accent
-	}
-	rec := ui.Row(c).Focusable().AutoFocus().MinWidth(140).Height(32).Padding(0, 12).Radius(6).
-		Border(1, edge).Background(p.Field).Justify(ui.Center).AlignItems(ui.Center).
-		Role(ui.RoleButton).Label(name)
-	rec.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Kind != ui.InputKeyDown {
-			return false
+func (m *Model) recorder(d *hotkeyDialog, label string) {
+	ui.Row().Focusable().AutoFocus().Role(ui.RoleButton).Label(func() string {
+		switch {
+		case d.rec.On():
+			return label + ": press the new keys, or Escape to cancel"
+		case d.shortcut != "":
+			return label + ": " + strings.Join(kit.DisplayKeys(d.shortcut, mac, kit.SuperName), " ")
 		}
+		return label + ": None"
+	}).OnKey(func(ev ui.KeyEvent) bool {
 		switch {
 		case d.rec.On() && ev.Key == ui.KeyEscape:
 			m.stopRecording("")
@@ -216,27 +245,22 @@ func (m *Model) recorder(c *ui.Context, p kit.Palette, d *hotkeyDialog, label st
 			return false
 		}
 		return true
-	})
-	rec.OnClick(func() {
+	}).OnClick(func() {
 		if d.rec.On() {
 			m.stopRecording("")
 		} else {
 			m.startRecording()
 		}
-	})
-	focused := rec.Focused()
-	if d.rec.On() && d.recorderFocused && !focused {
-		m.stopRecording("")
-	}
-	d.recorderFocused = focused
-	rec.Children(func() {
-		switch {
-		case d.rec.On():
-			ui.Text(c, "Press keys…").TextColor(p.Ink)
-		case d.shortcut != "":
-			keyCaps(c, p, kit.DisplayKeys(d.shortcut, mac, kit.SuperName)...)
-		default:
-			ui.Text(c, "None").TextColor(p.Muted)
-		}
+	}).OnFocusLeave(func() { m.stopRecording("") }).
+		Style(recorderBox, s.When(d.rec.On, s.BorderColor(p.Accent))).Children(func() {
+		ui.Show(d.rec.On, func() {
+			ui.Text("Press keys…").Style(s.TextColor(p.Ink))
+		}, func() {
+			if d.shortcut != "" {
+				keyCaps(kit.DisplayKeys(d.shortcut, mac, kit.SuperName)...)
+			} else {
+				ui.Text("None").Style(s.TextColor(p.Muted))
+			}
+		})
 	})
 }

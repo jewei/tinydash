@@ -6,7 +6,6 @@ package app
 import (
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -15,7 +14,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -60,6 +58,15 @@ type Options struct {
 	DataDir string
 	// Launch says which window to open, if any.
 	Launch Launch
+}
+
+// folders are where this run keeps its settings and data.
+func (o Options) folders() (platform.Dirs, error) {
+	dirs, err := platform.AppDirs(Identifier)
+	if o.DataDir != "" {
+		dirs.Config, dirs.Data = o.DataDir, o.DataDir
+	}
+	return dirs, err
 }
 
 // App is a running TinyDash.
@@ -110,12 +117,9 @@ type App struct {
 // ready (mygo.App.WhenReady). Problems that leave TinyDash usable become
 // warnings in the log; only missing data folders stop it.
 func Start(ctx context.Context, opts Options) (*App, error) {
-	dirs, err := platform.AppDirs(Identifier)
+	dirs, err := opts.folders()
 	if err != nil {
 		return nil, err
-	}
-	if opts.DataDir != "" {
-		dirs.Config, dirs.Data = opts.DataDir, opts.DataDir
 	}
 	// Registering the fonts takes as long as loading the data, and needs
 	// none of it: do both at once, and wait before the panel exists.
@@ -126,7 +130,7 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 	s, warning, file := engine.LoadSettings(dirs.Config)
 	a.file = file
 	a.warn(warning)
-	a.keys = &shortcuts{os: mygo.GlobalShortcut, toggle: a.toggle, run: a.runHotkey}
+	a.keys = &shortcuts{os: mygo.GlobalShortcut, toggle: a.toggle, run: a.runHotkey, title: a.titleOf}
 	a.warn(checkedAtStartup(&s, a.keys.Parse))
 	a.warn(legacyDataWarning(dirs.Config, dirs.Data))
 	db, warning, err := store.Open(ctx, dirs.Data, restrictToOwner)
@@ -168,20 +172,16 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 		Content:       ui.View(a.model.View),
 	})
 	// Escape, Cmd-W, and Alt-F4 hide the panel, so it shows again at once.
-	// Quitting closes it for good: mygo quits on SIGTERM by closing windows,
-	// and a close the panel always refused would cancel the quit.
-	var quitting atomic.Bool
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { quitting.Store(true) })
+	// Quitting closes it for good: a close it refused would cancel the quit.
 	a.panel.OnClose(func(e *mygo.CloseEvent) {
-		if quitting.Load() {
-			return
+		if !e.Quitting {
+			e.PreventDefault()
+			a.panel.Hide()
 		}
-		e.PreventDefault()
-		a.panel.Hide()
 	})
 	a.hud = newHUD(a.panel)
 	// Icons that come before the next frame share it.
-	a.icons.load, a.icons.loaded = loadFileIcon, a.panel.Invalidate
+	a.icons.load, a.icons.loaded = loadFileIcon, func() { a.panel.Update(a.model.IconsLoaded) }
 	// The writer and the slots tell the panel and the model about changes,
 	// so they start once both exist.
 	go a.engine.Run(ctx)
@@ -213,7 +213,8 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 	go a.watchClipboard()
 	go a.refreshRates(false)
 	go a.refreshWeather(false)
-	go a.focus.run(ctx, time.Now, time.After, a.focusFinished, func() { a.panel.Update(a.model.WidgetsChanged) })
+	keepRunning := func() func() { return mygo.Power.KeepRunning("The focus timer is running") }
+	go a.focus.run(ctx, time.Now, time.After, keepRunning, a.focusFinished, func() { a.panel.Update(a.model.WidgetsChanged) })
 	open(a, opts.Launch, false)
 	return a, nil
 }
@@ -431,6 +432,11 @@ func (a *App) rebuildIfOld(slot *engine.Slot) {
 	}
 }
 
+// titleOf names a result in the desktop's own list of shortcuts.
+func (a *App) titleOf(id core.ID) string {
+	return engine.TitleOf(a.engine.Snapshot(time.Now()), id)
+}
+
 func (a *App) runHotkey(id core.ID) {
 	reportHotkeyError(a.actions.RunHotkey(id), showNotification)
 }
@@ -555,23 +561,8 @@ func (a *App) setTray(visible bool) error {
 	return nil
 }
 
-// trayLibraryMissing is the warning when Linux has no AppIndicator
-// library. mygo reports that as "not supported on this platform", which
-// names the wrong cause: the desktop can show a tray, the library is
-// absent. The package name is the one the .deb depends on.
-const trayLibraryMissing = "The tray icon needs libayatana-appindicator3, which is not installed. On Debian or Ubuntu, install it with sudo apt install libayatana-appindicator3-1. Open TinyDash with its shortcut instead."
-
 // trayUnavailable is the warning for a tray that could not be shown.
-// When the error names libayatana-appindicator3, the library is missing
-// and the warning says how to install it. Any other failure keeps the
-// cause it was given.
 func trayUnavailable(err error) error {
-	if err == nil {
-		return nil
-	}
-	if strings.Contains(err.Error(), "libayatana-appindicator3") {
-		return errors.New(trayLibraryMissing)
-	}
 	return fmt.Errorf("The tray icon is unavailable: %v. Open TinyDash with its shortcut instead.", err)
 }
 
@@ -747,7 +738,7 @@ const maxFileIcons = 512
 type iconCache struct {
 	// load reads a file's icon, or nil; it runs off the main thread.
 	load func(path string) *ui.Bitmap
-	// loaded asks the panel to draw again once an icon came.
+	// loaded tells the panel to ask again once an icon came.
 	loaded func()
 
 	mu    sync.Mutex

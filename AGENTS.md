@@ -13,7 +13,7 @@ TinyDash is a keyboard-first desktop launcher for macOS, Windows, and Linux, wri
 | Packaged app for this OS            | `go tool mygo build` (into `build/`)                                        |
 | Run from source                     | `go run ./cmd/tinydash --data-dir <scratch folder>`                         |
 
-`verify-go.sh` runs vet and staticcheck as macOS, Windows, and Linux see the code, then `go test -race -count=1 ./...`, which includes the import rules and gofmt, then the search speed gate (p95 under 16 ms) without the race detector. It runs the tests on this machine's OS only. CI runs that Linux job on every pull request that changes code. macOS and Windows run on a push to main, and on a pull request whose diff builds for that OS (`scripts/ci-changed.sh`). After you push, wait for `gh pr checks <branch> --watch` before you call a change verified. Branch protection requires only the `Required checks` job; keep its name. A change to Markdown, `docs/`, or `LICENSE` alone skips the Go jobs in CI, except `docs/architecture.md`, which a test reads.
+`verify-go.sh` runs vet and staticcheck as macOS, Windows, and Linux see the code, and `mygo vet` for the UI rules, then `go test -race -count=1 ./...`, which includes the import rules and gofmt, then the search speed gate (p95 under 16 ms) without the race detector. It runs the tests on this machine's OS only. CI runs that Linux job on every pull request that changes code. macOS and Windows run on a push to main, and on a pull request whose diff builds for that OS (`scripts/ci-changed.sh`). After you push, wait for `gh pr checks <branch> --watch` before you call a change verified. Branch protection requires only the `Required checks` job; keep its name. A change to Markdown, `docs/`, or `LICENSE` alone skips the Go jobs in CI, except `docs/architecture.md`, which a test reads.
 
 ## Where things are
 
@@ -87,6 +87,7 @@ Then update `docs/features.md`, add the change under Unreleased in `CHANGELOG.md
 
 - Names say what a thing is or does: `engine.Slot`, `Actions.RunHotkey`, `blurWasThisPress`. No abbreviations except common ones (`id`, `url`).
 - Comments explain why, not what. An `unsafe` pointer cast has a `// SAFETY:` comment that says why it holds.
+- A view function runs once (mygo 1.0). State that a view shows lives in a `ui.Signal`; bind a getter (`m.query.Get`) or a closure, not a value. `go tool mygo vet` finds reads that would not redraw.
 - User-facing text: short sentences, active voice, no jargon. Errors say what happened and what to do. They are sentences, so staticcheck's ST1005 is off (`staticcheck.conf`).
 - gofmt, `go vet`, and staticcheck, through `verify-go.sh`.
 

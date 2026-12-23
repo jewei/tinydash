@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/i18n"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jewei/tinydash/internal/core"
 	"github.com/jewei/tinydash/internal/settings"
@@ -234,8 +235,8 @@ func TestAnActionFailureComesBeforeAWarning(t *testing.T) {
 		t.Error("an action's failure has a Dismiss button")
 	}
 	tt.Key(0, ui.KeyEscape)
-	if f.hidden != 1 || len(m.warnings) != 1 {
-		t.Errorf("hidden %d, warnings %q", f.hidden, m.warnings)
+	if f.hidden != 1 || len(m.warnings.Peek()) != 1 {
+		t.Errorf("hidden %d, warnings %q", f.hidden, m.warnings.Peek())
 	}
 }
 
@@ -243,7 +244,7 @@ func TestFollowsTheAppearanceSetting(t *testing.T) {
 	for _, c := range []struct {
 		theme       settings.Theme
 		desktopDark bool
-		want        ui.Color
+		want        s.Color
 	}{
 		{settings.ThemeSystem, false, kit.Light.Paper},
 		{settings.ThemeSystem, true, kit.Dark.Paper},
@@ -261,7 +262,7 @@ func TestFollowsTheAppearanceSetting(t *testing.T) {
 	}
 }
 
-func rgba(c ui.Color) color.RGBA { return color.RGBA{c.R, c.G, c.B, c.A} }
+func rgba(c s.Color) color.RGBA { return color.RGBA{c.R, c.G, c.B, c.A} }
 
 func TestFormatsBytesAsTheSolidAppDid(t *testing.T) {
 	for bytes, want := range map[uint64]string{

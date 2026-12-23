@@ -60,11 +60,11 @@ var platformCodes = map[bool]map[ui.KeyCode]string{
 // modifier. macOS registers keys by position, so onMac reads letters and
 // digits where a US keyboard has them; Windows and X11 by what the layout
 // types. A key held with AltGr comes as no Key, so it is never a hotkey.
-func Accelerator(ev ui.InputEvent, onMac bool) string {
+func Accelerator(ev ui.KeyEvent, onMac bool) string {
 	key := ev.Key
-	// PhysicalKey is unknown where the platform does not report it.
-	if onMac && ev.PhysicalKey != ui.KeyUnknown {
-		key = ev.PhysicalKey
+	// Physical is unknown where the platform does not report it.
+	if onMac && ev.Physical != ui.KeyUnknown {
+		key = ev.Physical
 	}
 	name := keyName(key, ev.Code, onMac)
 	if name == "" {

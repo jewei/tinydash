@@ -17,8 +17,8 @@ const templateTrayIcon = runtime.GOOS == "darwin"
 // every click, so a click could not show the launcher.
 const menuTakesEveryTrayClick = runtime.GOOS == "darwin"
 
-// shortcutTakenHint is the next step when the OS refuses a shortcut. On
-// Wayland no app can register one, but a desktop shortcut can run
+// shortcutTakenHint is the next step when the OS refuses a shortcut. Some
+// Wayland desktops register none for apps, but a desktop shortcut can run
 // tinydash, which toggles the running launcher.
 func shortcutTakenHint(goos string) string {
 	if goos == "linux" {

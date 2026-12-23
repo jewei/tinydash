@@ -125,7 +125,7 @@ func TestChoosesTheAppearance(t *testing.T) {
 	f := newFake()
 	_, tt := open(t, f, general)
 	press(t, tt, ui.RolePopUpButton, "Appearance")
-	press(t, tt, ui.RoleOption, "Dark")
+	press(t, tt, ui.RoleListItem, "Dark")
 	f.wantUpdates(t, 1)
 	if f.last(t).Theme != settings.ThemeDark {
 		t.Errorf("theme %q", f.last(t).Theme)
@@ -313,15 +313,15 @@ func TestAddsAClockCityAndShowsWhyAnUnknownOneIsRefused(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleButton, "Remove Tokyo"); !ok || !slices.Equal(f.last(t).ClockCities, []string{"Tokyo"}) {
 		t.Fatalf("cities %q; texts %q", f.last(t).ClockCities, tt.Texts())
 	}
-	if m.cities.draft != "" {
-		t.Errorf("the field kept %q after a save", m.cities.draft)
+	if m.cities.draft.Peek() != "" {
+		t.Errorf("the field kept %q after a save", m.cities.draft.Peek())
 	}
 	typeInto(t, tt, "City to add", "Atlantis", true)
 	if info, ok := tt.AccessByRole(ui.RoleStatus, ""); !ok || info.Name != "TinyDash does not know “Atlantis”." {
 		t.Errorf("status %+v", info)
 	}
-	if m.cities.draft != "Atlantis" {
-		t.Errorf("the field holds %q", m.cities.draft)
+	if m.cities.draft.Peek() != "Atlantis" {
+		t.Errorf("the field holds %q", m.cities.draft.Peek())
 	}
 }
 
@@ -341,8 +341,8 @@ func TestKeepsARefusedFolderInTheFieldAndSaysWhyNextToIt(t *testing.T) {
 	f.refuse = func(settings.Settings) error { return errors.New("“Projects” is not a full folder path.") }
 	m, tt := open(t, f, search)
 	typeInto(t, tt, "Folder to add", "Projects", true)
-	if m.folders.notice != "“Projects” is not a full folder path." || m.folders.draft != "Projects" {
-		t.Errorf("notice %q, draft %q", m.folders.notice, m.folders.draft)
+	if m.folders.notice.Peek() != "“Projects” is not a full folder path." || m.folders.draft.Peek() != "Projects" {
+		t.Errorf("notice %q, draft %q", m.folders.notice.Peek(), m.folders.draft.Peek())
 	}
 }
 
@@ -359,8 +359,8 @@ func TestAppliesEachFolderChangeToTheSavedList(t *testing.T) {
 	typeInto(t, tt, "Folder to add", "Projects", true)
 	press(t, tt, ui.RoleButton, "Remove ~/Desktop")
 	f.release(t, tt)
-	if m.folders.notice != "“Projects” is not a full folder path." {
-		t.Errorf("notice %q", m.folders.notice)
+	if m.folders.notice.Peek() != "“Projects” is not a full folder path." {
+		t.Errorf("notice %q", m.folders.notice.Peek())
 	}
 	f.wantUpdates(t, 2)
 	f.release(t, tt)
@@ -444,12 +444,11 @@ func TestRestoresAnEmptiedNumberInsteadOfSavingZero(t *testing.T) {
 
 func TestOffersImageAndFileHistoryOnlyWhereTheOSCanSaveThem(t *testing.T) {
 	f := newFake()
-	m, tt := open(t, f, clipboard)
+	_, tt := open(t, f, clipboard)
 	if _, ok := tt.AccessByRole(ui.RoleSwitch, "Save images"); !ok {
 		t.Fatal("no Save images")
 	}
-	m.richClipboard = false
-	tt.Frame()
+	_, tt = openOn(t, f, clipboard, false, false)
 	for _, name := range []string{"Save images", "Save copied files"} {
 		if _, ok := tt.AccessByRole(ui.RoleSwitch, name); ok {
 			t.Errorf("%s shows where the OS saves text only", name)
@@ -458,12 +457,11 @@ func TestOffersImageAndFileHistoryOnlyWhereTheOSCanSaveThem(t *testing.T) {
 }
 
 func TestOffersSpotlightOnlyOnMacOS(t *testing.T) {
-	m, tt := open(t, newFake(), search)
+	_, tt := open(t, newFake(), search)
 	if _, ok := tt.AccessByRole(ui.RoleSwitch, "Also search with Spotlight"); ok {
 		t.Error("Spotlight off macOS")
 	}
-	m.mac = true
-	tt.Frame()
+	_, tt = openOn(t, newFake(), search, true, true)
 	if _, ok := tt.AccessByRole(ui.RoleSwitch, "Also search with Spotlight"); !ok {
 		t.Error("no Spotlight on macOS")
 	}
@@ -473,12 +471,11 @@ func TestOffersSpotlightOnlyOnMacOS(t *testing.T) {
 // off, as turning it on asks for access.
 func TestOffersUpNextOnlyOnMacOS(t *testing.T) {
 	f := newFake()
-	m, tt := open(t, f, widgets)
+	_, tt := open(t, f, widgets)
 	if _, ok := tt.AccessByRole(ui.RoleSwitch, "Up Next"); ok {
 		t.Error("Up Next off macOS")
 	}
-	m.mac = true
-	tt.Frame()
+	_, tt = openOn(t, f, widgets, true, true)
 	if checked(t, tt, "Up Next") {
 		t.Error("Up Next is on by default")
 	}
@@ -515,8 +512,8 @@ func TestListsHiddenResultsAndShowsOneAgain(t *testing.T) {
 	if !slices.Equal(f.unhides, []core.ID{"app:Helper"}) {
 		t.Errorf("unhid %v", f.unhides)
 	}
-	if !tt.HasText("None. To hide one, choose Hide from Results in its actions (Ctrl K).") || !tt.Focused("Hidden results") {
-		t.Errorf("texts %q, list focused %v", tt.Texts(), tt.Focused("Hidden results"))
+	if !tt.Focused("None. To hide one, choose Hide from Results in its actions (Ctrl K).") {
+		t.Errorf("the empty list has no focus; texts %q", tt.Texts())
 	}
 }
 
@@ -659,8 +656,8 @@ func TestListsAliasesAndRemovesOne(t *testing.T) {
 		t.Error("the next row has no focus")
 	}
 	press(t, tt, ui.RoleButton, "Remove the alias zz of Sleep")
-	if !tt.HasText("None. To add one, choose Add Alias in a result's actions (Ctrl K).") || !tt.Focused("Aliases") {
-		t.Errorf("texts %q, list focused %v", tt.Texts(), tt.Focused("Aliases"))
+	if !tt.Focused("None. To add one, choose Add Alias in a result's actions (Ctrl K).") {
+		t.Errorf("the empty list has no focus; texts %q", tt.Texts())
 	}
 }
 
@@ -725,15 +722,15 @@ func TestEachRefusalShowsInItsPlace(t *testing.T) {
 	press(t, tt, ui.RoleButton, "Launcher shortcut: Ctrl Shift Space")
 	tt.Key(ui.Alt, ui.KeySpace)
 	tt.Frame()
-	if m.err != "" || m.rec.Err() != "Could not save settings.json." {
-		t.Errorf("banner %q, recorder %q", m.err, m.rec.Err())
+	if m.err.Peek() != "" || m.rec.Err() != "Could not save settings.json." {
+		t.Errorf("banner %q, recorder %q", m.err.Peek(), m.rec.Err())
 	}
 	f.refuse = func(settings.Settings) error { return errors.New("Could not save the folder list.") }
-	m.folders.draft = "~/Notes"
+	m.folders.draft.Set("~/Notes")
 	m.addTo(&m.folders, nil, folderLimit, false, func(s *settings.Settings) *[]string { return &s.FileSearchFolders })
 	tt.Frame()
-	if m.err != "Could not save the folder list." {
-		t.Errorf("banner %q after a refused list change", m.err)
+	if m.err.Peek() != "Could not save the folder list." {
+		t.Errorf("banner %q after a refused list change", m.err.Peek())
 	}
 	if _, ok := tt.AccessByRole(ui.RoleAlert, "Could not save the folder list."); !ok {
 		t.Errorf("no alert; texts %q", tt.Texts())

@@ -104,8 +104,11 @@ func (c *focusClock) widget() *launcher.FocusTimer {
 
 // run ends each phase on time and hands it to finished, until ctx ends.
 // It calls moved after it pulled in the end of a phase that a wall clock
-// set back pushed out. after is time.After, which tests replace.
-func (c *focusClock) run(ctx context.Context, now func() time.Time, after func(time.Duration) <-chan time.Time, finished func(focus.Finished), moved func()) {
+// set back pushed out. after is time.After, which tests replace. While a
+// phase runs it holds keepRunning, so that an OS that slows hidden apps
+// does not make the phase end late.
+func (c *focusClock) run(ctx context.Context, now func() time.Time, after func(time.Duration) <-chan time.Time, keepRunning func() (release func()), finished func(focus.Finished), moved func()) {
+	var release func()
 	for {
 		c.mu.Lock()
 		// This pass sees every change made so far; a later one wakes the
@@ -117,8 +120,9 @@ func (c *focusClock) run(ctx context.Context, now func() time.Time, after func(t
 		at := now()
 		pulledIn := c.timer.KeepInPhase(at)
 		ended, ok := c.timer.FinishIfDue(c.lengths, at)
+		running := c.timer.State == focus.Running
 		var timeout <-chan time.Time
-		if !ok && c.timer.State == focus.Running {
+		if !ok && running {
 			timeout = after(min(c.timer.Left(at), focusMaxWait))
 		}
 		c.mu.Unlock()
@@ -128,6 +132,15 @@ func (c *focusClock) run(ctx context.Context, now func() time.Time, after func(t
 		if ok {
 			finished(ended)
 			continue
+		}
+		// Without the lock: these wait for the main thread, which may be
+		// waiting for the lock to draw the timer.
+		switch {
+		case running && release == nil:
+			release = keepRunning()
+		case !running && release != nil:
+			release()
+			release = nil
 		}
 		select {
 		case <-ctx.Done():

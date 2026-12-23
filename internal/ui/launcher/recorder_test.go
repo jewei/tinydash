@@ -18,8 +18,8 @@ func TestRecordingStopsWhenThePanelLosesFocus(t *testing.T) {
 	m, tt := open(t, f)
 	openHotkey(t, tt, "Set Hotkey…")
 	tt.SetFocused(false)
-	if m.hotkey == nil || m.hotkey.rec.On() {
-		t.Fatalf("dialog %+v", m.hotkey)
+	if m.hotkey.Peek() == nil || m.hotkey.Peek().rec.On() {
+		t.Fatalf("dialog %+v", m.hotkey.Peek())
 	}
 	if !slices.Equal(f.paused, []bool{true, false}) {
 		t.Errorf("paused %v", f.paused)
@@ -27,8 +27,8 @@ func TestRecordingStopsWhenThePanelLosesFocus(t *testing.T) {
 	// Back in the panel, a click records again.
 	tt.SetFocused(true)
 	click(t, tt, "Hotkey for Safari: None")
-	if !m.hotkey.rec.On() || !slices.Equal(f.paused, []bool{true, false, true}) {
-		t.Errorf("recording %v, paused %v", m.hotkey.rec.On(), f.paused)
+	if !m.hotkey.Peek().rec.On() || !slices.Equal(f.paused, []bool{true, false, true}) {
+		t.Errorf("recording %v, paused %v", m.hotkey.Peek().rec.On(), f.paused)
 	}
 }
 
@@ -40,8 +40,8 @@ func TestHidingThePanelStopsRecording(t *testing.T) {
 	openHotkey(t, tt, "Set Hotkey…")
 	m.Hidden()
 	tt.Frame()
-	if m.hotkey.rec.On() || !slices.Equal(f.paused, []bool{true, false}) {
-		t.Errorf("recording %v, paused %v", m.hotkey.rec.On(), f.paused)
+	if m.hotkey.Peek().rec.On() || !slices.Equal(f.paused, []bool{true, false}) {
+		t.Errorf("recording %v, paused %v", m.hotkey.Peek().rec.On(), f.paused)
 	}
 }
 
@@ -99,7 +99,7 @@ func TestANewRecordingClearsTheLastReason(t *testing.T) {
 	f.pauseErr = errors.New("Could not register Control+Shift+Space: taken.")
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if m.hotkey == nil || !tt.HasText("Could not register Control+Shift+Space: taken.") {
+	if m.hotkey.Peek() == nil || !tt.HasText("Could not register Control+Shift+Space: taken.") {
 		t.Errorf("texts %q", tt.Texts())
 	}
 }
@@ -113,8 +113,8 @@ func TestTheDialogsOwnSaveKeepsItsRefusal(t *testing.T) {
 	openHotkey(t, tt, "Set Hotkey…")
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyS)
 	m.startRecording()
-	if m.hotkey.rec.On() || m.hotkey.rec.Err() != "" {
-		t.Fatalf("recording %v, says %q during its own save", m.hotkey.rec.On(), m.hotkey.rec.Err())
+	if m.hotkey.Peek().rec.On() || m.hotkey.Peek().rec.Err() != "" {
+		t.Fatalf("recording %v, says %q during its own save", m.hotkey.Peek().rec.On(), m.hotkey.Peek().rec.Err())
 	}
 	f.finish(errors.New("Could not register Control+Alt+S: taken."))
 	tt.Frame()

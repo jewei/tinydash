@@ -100,7 +100,7 @@ func TestNamesTheWeatherInRefreshWhenItIsOn(t *testing.T) {
 		f.settings.CurrencyRates, f.settings.Weather = c.rates, true
 		_, tt := open(t, f)
 		tt.Key(ui.Cmd, ui.KeyK)
-		if _, ok := tt.AccessByRole(ui.RoleOption, c.want); !ok {
+		if _, ok := tt.AccessByRole(ui.RoleListItem, c.want); !ok {
 			t.Errorf("no %q in %q", c.want, tt.Texts())
 		}
 	}

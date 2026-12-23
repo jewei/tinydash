@@ -56,7 +56,7 @@ func TestAboutLongPathFitsTheNarrowestWindow(t *testing.T) {
 	m := New(f)
 	tt := ui.NewTester(m.View, width, 440)
 	click(t, tt, "About")
-	text, ok := tt.Access(path)
+	text, ok := tt.AccessNamed(path)
 	if !ok {
 		t.Fatalf("no path text; texts %q", tt.Texts())
 	}

@@ -28,7 +28,9 @@ type shortcuts struct {
 	toggle   func()
 	hotkeys  map[core.ID]string // saved hotkeys: result ID -> mygo accelerator
 	run      func(core.ID)
-	paused   bool
+	// title names a result for the desktops that list an app's shortcuts.
+	title  func(core.ID) string
+	paused bool
 	// held is the accelerators that the OS accepted and holds for us. The
 	// saved keys stay saved when the OS refuses them, so the next resume,
 	// sync, or save tries them again, as in the Rust registry.
@@ -37,7 +39,7 @@ type shortcuts struct {
 
 // registry is the part of mygo.GlobalShortcut that shortcuts uses.
 type registry interface {
-	Register(accelerator string, fn func()) error
+	RegisterWith(accelerator string, options mygo.GlobalShortcutOptions, fn func()) error
 	Unregister(accelerator string)
 }
 
@@ -96,18 +98,29 @@ func (s *shortcuts) sync(wanted search.Hotkeys) map[core.ID]error {
 		if s.held[accelerator] {
 			continue
 		}
-		if err := s.take(accelerator, func() { go s.run(id) }); err != nil {
+		if err := s.takeHotkey(id, accelerator); err != nil {
 			failed[id] = err
 		}
 	}
 	return failed
 }
 
+// takeLauncher and takeHotkey name each shortcut to the desktops that bind
+// shortcuts for apps, as on Wayland: they show the description, and keep the
+// keys that the user chose there by the ID, also when TinyDash's keys change.
+func (s *shortcuts) takeLauncher() error {
+	return s.take(s.launcher, mygo.GlobalShortcutOptions{ID: "toggle-launcher", Description: "Show or hide TinyDash"}, s.toggle)
+}
+
+func (s *shortcuts) takeHotkey(id core.ID, accelerator string) error {
+	return s.take(accelerator, mygo.GlobalShortcutOptions{ID: string(id), Description: "Run " + s.title(id)}, func() { go s.run(id) })
+}
+
 // take registers keys with the OS. While the shortcuts pause, the launcher
 // and Settings save keys that they recorded: registering checks that
 // another app does not hold them, and they stay off until the pause ends.
-func (s *shortcuts) take(accelerator string, fn func()) error {
-	if err := s.os.Register(accelerator, fn); err != nil {
+func (s *shortcuts) take(accelerator string, options mygo.GlobalShortcutOptions, fn func()) error {
+	if err := s.os.RegisterWith(accelerator, options, fn); err != nil {
 		return registerError(accelerator, err)
 	}
 	if s.paused {
@@ -147,7 +160,7 @@ func (s *shortcuts) SetLauncher(stored string) error {
 func (s *shortcuts) setLauncher(accelerator string) error {
 	s.release(s.launcher)
 	s.launcher = accelerator
-	return s.take(accelerator, s.toggle)
+	return s.takeLauncher()
 }
 
 // Pause turns every shortcut off while the hotkey dialog records keys, so a
@@ -176,10 +189,10 @@ func (s *shortcuts) pause(paused bool) error {
 	// is only logged.
 	var err error
 	if s.launcher != "" {
-		err = s.take(s.launcher, s.toggle)
+		err = s.takeLauncher()
 	}
 	for id, accelerator := range s.hotkeys {
-		if refused := s.take(accelerator, func() { go s.run(id) }); refused != nil {
+		if refused := s.takeHotkey(id, accelerator); refused != nil {
 			slog.Warn("A hotkey is off", "id", id, "error", refused)
 		}
 	}

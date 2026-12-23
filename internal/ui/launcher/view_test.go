@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jewei/tinydash/internal/core"
 	"github.com/jewei/tinydash/internal/ui/kit"
@@ -69,15 +70,15 @@ func TestTypesAKeywordFromTheQuestionMarkList(t *testing.T) {
 	// The engine checks the text and sends it back to type.
 	m.TypeQuery("g ")
 	tt.Frame()
-	if m.query != "g " || f.lastSearch() != (searched{"g ", core.CategoryAll}) || !tt.Focused("Search") {
-		t.Errorf("query %q, last search %+v, search focused %v", m.query, f.lastSearch(), tt.Focused("Search"))
+	if m.query.Peek() != "g " || f.lastSearch() != (searched{"g ", core.CategoryAll}) || !tt.Focused("Search") {
+		t.Errorf("query %q, last search %+v, search focused %v", m.query.Peek(), f.lastSearch(), tt.Focused("Search"))
 	}
 	// Typing a keyword is not a search to bring back.
 	m.Show("")
 	tt.Frame()
 	tt.Key(0, ui.KeyUp)
-	if m.query != "" {
-		t.Errorf("Up brought back %q", m.query)
+	if m.query.Peek() != "" {
+		t.Errorf("Up brought back %q", m.query.Peek())
 	}
 }
 
@@ -95,8 +96,8 @@ func TestUpBringsBackPastSearchesFromAnEmptyField(t *testing.T) {
 	// Newest first, each query once, stopping at the oldest.
 	for _, want := range []string{"saf", "calc", "calc"} {
 		tt.Key(0, ui.KeyUp)
-		if m.query != want {
-			t.Fatalf("Up gave %q, want %q", m.query, want)
+		if m.query.Peek() != want {
+			t.Fatalf("Up gave %q, want %q", m.query.Peek(), want)
 		}
 	}
 	if f.lastSearch() != (searched{"calc", core.CategoryAll}) {
@@ -105,8 +106,8 @@ func TestUpBringsBackPastSearchesFromAnEmptyField(t *testing.T) {
 	// An edited query is the user's own: Up moves in the results again.
 	tt.Type("u")
 	tt.Key(0, ui.KeyUp)
-	if m.query != "calcu" {
-		t.Errorf("query %q after Up on an edited search", m.query)
+	if m.query.Peek() != "calcu" {
+		t.Errorf("query %q after Up on an edited search", m.query.Peek())
 	}
 }
 
@@ -119,8 +120,8 @@ func TestUpBelowTheFirstRowMovesUpTheResults(t *testing.T) {
 	tt.Frame()
 	tt.Key(0, ui.KeyDown)
 	tt.Key(0, ui.KeyUp)
-	if m.query != "" || selectedRow(tt, "Safari", "Notes") != "Safari" {
-		t.Errorf("query %q, selected %q", m.query, selectedRow(tt, "Safari", "Notes"))
+	if m.query.Peek() != "" || selectedRow(tt, "Safari", "Notes") != "Safari" {
+		t.Errorf("query %q, selected %q", m.query.Peek(), selectedRow(tt, "Safari", "Notes"))
 	}
 }
 
@@ -134,12 +135,12 @@ func TestAHeldUpStopsAtTheFirstRow(t *testing.T) {
 	tt.Key(0, ui.KeyDown)
 	tt.KeyRepeat(0, ui.KeyUp)
 	tt.KeyRepeat(0, ui.KeyUp)
-	if m.query != "" || selectedRow(tt, "Safari", "Notes") != "Safari" {
-		t.Errorf("query %q, selected %q", m.query, selectedRow(tt, "Safari", "Notes"))
+	if m.query.Peek() != "" || selectedRow(tt, "Safari", "Notes") != "Safari" {
+		t.Errorf("query %q, selected %q", m.query.Peek(), selectedRow(tt, "Safari", "Notes"))
 	}
 	tt.Key(0, ui.KeyUp)
-	if m.query != "saf" {
-		t.Errorf("a new Up gave %q", m.query)
+	if m.query.Peek() != "saf" {
+		t.Errorf("a new Up gave %q", m.query.Peek())
 	}
 }
 
@@ -172,7 +173,7 @@ func TestCancelsAConfirmationWithEscapeOrAPressOutside(t *testing.T) {
 	f := newFake(always(restart))
 	_, tt := open(t, f)
 	tt.Key(0, ui.KeyEnter)
-	tt.ClickAt(5, 5)
+	tt.ClickAt(ui.Point{X: 5, Y: 5})
 	if _, ok := tt.AccessByRole(ui.RoleAlertDialog, "Confirm"); ok {
 		t.Fatal("a press on the backdrop kept the confirmation")
 	}
@@ -196,15 +197,15 @@ func TestAsksForAnAliasAndSendsTheOneTyped(t *testing.T) {
 	if _, ok := tt.AccessByRole(ui.RoleDialog, "Alias for Safari"); !ok {
 		t.Fatalf("no alias dialog: %q", tt.Texts())
 	}
-	if m.alias.text != "saf" || !tt.Focused("Alias for Safari") {
-		t.Fatalf("field %q, focused %v", m.alias.text, tt.Focused("Alias for Safari"))
+	if m.alias.Peek().text.Peek() != "saf" || !tt.Focused("Alias for Safari") {
+		t.Fatalf("field %q, focused %v", m.alias.Peek().text.Peek(), tt.Focused("Alias for Safari"))
 	}
 	tt.Command("selectAll")
 	tt.Type("sf")
 	tt.Key(0, ui.KeyEnter)
 	wantRuns(t, f, ran{core.SetAlias{ID: safari.ID, Alias: "sf"}, ""})
-	if m.alias != nil || !tt.Focused("Search") {
-		t.Errorf("dialog open %v, search focused %v", m.alias != nil, tt.Focused("Search"))
+	if m.alias.Peek() != nil || !tt.Focused("Search") {
+		t.Errorf("dialog open %v, search focused %v", m.alias.Peek() != nil, tt.Focused("Search"))
 	}
 }
 
@@ -221,13 +222,13 @@ func TestKeepsTheAliasDialogOpenWithTheReasonWhenSavingFails(t *testing.T) {
 	if info, ok := tt.AccessByRole(ui.RoleAlert, ""); !ok || info.Name != reason {
 		t.Fatalf("alert %+v %v", info, ok)
 	}
-	if m.alias == nil || m.alias.text != "sf" {
+	if m.alias.Peek() == nil || m.alias.Peek().text.Peek() != "sf" {
 		t.Fatal("the dialog closed or lost the alias")
 	}
 	f.fail = nil
 	tt.Type("r")
 	tt.Key(0, ui.KeyEnter)
-	if m.alias != nil {
+	if m.alias.Peek() != nil {
 		t.Fatal("the dialog stayed open after the save")
 	}
 	wantRuns(t, f, ran{core.SetAlias{ID: safari.ID, Alias: "sf"}, ""}, ran{core.SetAlias{ID: safari.ID, Alias: "sfr"}, ""})
@@ -248,12 +249,12 @@ func TestClosesTheAliasDialogWhenTheLauncherOpensAgainEvenDuringASave(t *testing
 	// While it saves, Escape and Cancel do not pretend to cancel it.
 	tt.Key(0, ui.KeyEscape)
 	_ = tt.Click("Cancel")
-	if m.alias == nil {
+	if m.alias.Peek() == nil {
 		t.Fatal("the dialog closed during its save")
 	}
 	m.Show("")
 	tt.Frame()
-	if m.alias != nil {
+	if m.alias.Peek() != nil {
 		t.Fatal("the dialog stayed open as the launcher opened again")
 	}
 	// A dialog opened meanwhile is free, and says the old save still runs.
@@ -267,8 +268,8 @@ func TestClosesTheAliasDialogWhenTheLauncherOpensAgainEvenDuringASave(t *testing
 	tt.Key(ui.Cmd, ui.KeyK)
 	f.finish(errors.New("Could not save."))
 	tt.Frame()
-	if m.alias != nil || tt.HasText("Could not save.") || m.menu == nil {
-		t.Errorf("alias %v, texts %q, menu %v", m.alias, tt.Texts(), m.menu != nil)
+	if m.alias.Peek() != nil || tt.HasText("Could not save.") || m.menu.Peek() == nil {
+		t.Errorf("alias %v, texts %q, menu %v", m.alias.Peek(), tt.Texts(), m.menu.Peek() != nil)
 	}
 }
 
@@ -287,7 +288,7 @@ func TestLeavesTheAliasDialogFreeWhileAnotherActionRuns(t *testing.T) {
 		t.Fatalf("texts %q, runs %+v", tt.Texts(), f.runs)
 	}
 	click(t, tt, "Cancel")
-	if m.alias != nil {
+	if m.alias.Peek() != nil {
 		t.Error("Cancel kept the dialog")
 	}
 }
@@ -300,8 +301,8 @@ func TestClosesTheAliasDialogWithEscapeAndSavesNothing(t *testing.T) {
 	tt.Key(0, ui.KeyEnter)
 	tt.Type("x")
 	tt.Key(0, ui.KeyEscape)
-	if m.alias != nil || len(f.runs) != 0 || f.hidden != 0 {
-		t.Errorf("alias %v, runs %+v, hidden %d", m.alias, f.runs, f.hidden)
+	if m.alias.Peek() != nil || len(f.runs) != 0 || f.hidden != 0 {
+		t.Errorf("alias %v, runs %+v, hidden %d", m.alias.Peek(), f.runs, f.hidden)
 	}
 }
 
@@ -338,8 +339,8 @@ func TestRecordsAHotkeyWithTheShortcutsPausedAndSavesItAtOnce(t *testing.T) {
 	wantRuns(t, f)
 	tt.Key(ui.Ctrl|ui.Alt, ui.KeyK)
 	wantRuns(t, f, ran{core.SetHotkey{ID: safari.ID, Shortcut: "Control+Alt+K"}, ""})
-	if m.hotkey != nil || !slices.Equal(f.paused, []bool{true, false}) || !tt.Focused("Search") {
-		t.Errorf("dialog %v, paused %v, search focused %v", m.hotkey, f.paused, tt.Focused("Search"))
+	if m.hotkey.Peek() != nil || !slices.Equal(f.paused, []bool{true, false}) || !tt.Focused("Search") {
+		t.Errorf("dialog %v, paused %v, search focused %v", m.hotkey.Peek(), f.paused, tt.Focused("Search"))
 	}
 }
 
@@ -366,7 +367,7 @@ func TestKeepsTheHotkeyDialogOpenWithTheReasonAndRemovesAHotkey(t *testing.T) {
 	wantRuns(t, f,
 		ran{core.SetHotkey{ID: safari.ID, Shortcut: "Control+Alt+N"}, ""},
 		ran{core.SetHotkey{ID: safari.ID, Shortcut: ""}, ""})
-	if m.hotkey != nil {
+	if m.hotkey.Peek() != nil {
 		t.Error("the dialog stayed open after Remove Hotkey")
 	}
 }
@@ -376,12 +377,12 @@ func TestClosesTheHotkeyDialogWithEscapeOnceItStopsRecording(t *testing.T) {
 	m, tt := open(t, f)
 	openHotkey(t, tt, "Set Hotkey…")
 	tt.Key(0, ui.KeyEscape)
-	if _, ok := tt.Access("Hotkey for Safari: None"); !ok || m.hotkey == nil {
+	if _, ok := tt.AccessNamed("Hotkey for Safari: None"); !ok || m.hotkey.Peek() == nil {
 		t.Fatalf("Escape did not only stop recording: %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
-	if m.hotkey != nil || f.hidden != 0 || len(f.runs) != 0 {
-		t.Errorf("dialog %v, hidden %d, runs %+v", m.hotkey, f.hidden, f.runs)
+	if m.hotkey.Peek() != nil || f.hidden != 0 || len(f.runs) != 0 {
+		t.Errorf("dialog %v, hidden %d, runs %+v", m.hotkey.Peek(), f.hidden, f.runs)
 	}
 	if !slices.Equal(f.paused, []bool{true, false}) {
 		t.Errorf("paused %v", f.paused)
@@ -395,12 +396,12 @@ func TestActsOnceOnAKeyHeldInTheHotkeyDialog(t *testing.T) {
 	// Escape stops recording; its repeats do not close the dialog too.
 	tt.Key(0, ui.KeyEscape)
 	tt.KeyRepeat(0, ui.KeyEscape)
-	if m.hotkey == nil {
+	if m.hotkey.Peek() == nil {
 		t.Fatal("a held Escape closed the dialog")
 	}
 	// A held Enter neither starts recording again nor clicks a button.
 	tt.KeyRepeat(0, ui.KeyEnter)
-	if m.hotkey.rec.On() {
+	if m.hotkey.Peek().rec.On() {
 		t.Fatal("a held Enter started recording")
 	}
 	tt.Key(0, ui.KeyTab)
@@ -413,7 +414,7 @@ func TestActsOnceOnAKeyHeldInTheHotkeyDialog(t *testing.T) {
 		t.Error("the launcher hid")
 	}
 	tt.Key(0, ui.KeyEscape)
-	if m.hotkey != nil {
+	if m.hotkey.Peek() != nil {
 		t.Error("a new Escape kept the dialog")
 	}
 }
@@ -424,7 +425,7 @@ func TestAHotkeySaveThatEndsLateLeavesANewerDialogOpen(t *testing.T) {
 	m, tt := open(t, f)
 	openHotkey(t, tt, "Change Hotkey…")
 	click(t, tt, "Remove Hotkey")
-	if info, ok := tt.Access("Remove Hotkey"); !ok || !info.Disabled {
+	if info, ok := tt.AccessNamed("Remove Hotkey"); !ok || !info.Disabled {
 		t.Errorf("Remove Hotkey during its save: %+v", info)
 	}
 	f.finish(errors.New("Could not remove the hotkey."))
@@ -438,14 +439,14 @@ func TestAHotkeySaveThatEndsLateLeavesANewerDialogOpen(t *testing.T) {
 	openHotkey(t, tt, "Change Hotkey…")
 	f.finish(nil)
 	tt.Frame()
-	if m.hotkey == nil {
+	if m.hotkey.Peek() == nil {
 		t.Fatal("an old save closed the dialog opened since")
 	}
 	// The newer dialog opened while the old save ran, so it did not
 	// record: keys pressed then could not be saved. It says why, and the
 	// shortcuts come back on once the save ends.
-	if m.hotkey.rec.On() || !tt.HasText(errHotkeySaving.Error()) {
-		t.Errorf("recording %v, texts %q", m.hotkey.rec.On(), tt.Texts())
+	if m.hotkey.Peek().rec.On() || !tt.HasText(errHotkeySaving.Error()) {
+		t.Errorf("recording %v, texts %q", m.hotkey.Peek().rec.On(), tt.Texts())
 	}
 	if f.paused[len(f.paused)-1] != false {
 		t.Errorf("paused %v", f.paused)
@@ -565,15 +566,15 @@ func TestKeepsTheMenuAsItOpenedAndClosesItOnATabClick(t *testing.T) {
 	results = []core.Result{clip}
 	m.Stale()
 	tt.Frame()
-	if _, ok := tt.AccessByRole(ui.RoleOption, "Show in Finder"); !ok {
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Show in Finder"); !ok {
 		t.Error("the menu lost the actions it opened with")
 	}
-	if _, ok := tt.AccessByRole(ui.RoleOption, "Delete"); ok {
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Delete"); ok {
 		t.Error("the menu took the new result's actions")
 	}
 	click(t, tt, "Clipboard")
-	if m.menu != nil || m.category != core.CategoryClipboard || !tt.Focused("Search") {
-		t.Errorf("menu %v, category %q, search focused %v", m.menu != nil, m.category, tt.Focused("Search"))
+	if m.menu.Peek() != nil || m.category.Peek() != core.CategoryClipboard || !tt.Focused("Search") {
+		t.Errorf("menu %v, category %q, search focused %v", m.menu.Peek() != nil, m.category.Peek(), tt.Focused("Search"))
 	}
 }
 
@@ -581,11 +582,11 @@ func TestTheActionsButtonOpensAndClosesTheMenu(t *testing.T) {
 	f := newFake(always(safari))
 	m, tt := open(t, f)
 	click(t, tt, "Actions")
-	if m.menu == nil {
+	if m.menu.Peek() == nil {
 		t.Fatal("the Actions button opened no menu")
 	}
 	click(t, tt, "Actions")
-	if m.menu != nil {
+	if m.menu.Peek() != nil {
 		t.Fatal("the Actions button left the menu open")
 	}
 }
@@ -595,27 +596,28 @@ func TestKeepsTheMenuOpenWhileModKIsHeld(t *testing.T) {
 	m, tt := open(t, f)
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.KeyRepeat(ui.Cmd, ui.KeyK)
-	if m.menu == nil {
+	if m.menu.Peek() == nil {
 		t.Fatal("a held Mod+K closed the menu")
 	}
 	tt.Key(ui.Cmd, ui.KeyK)
-	if m.menu != nil || !tt.Focused("Search") {
-		t.Errorf("menu %v, search focused %v", m.menu != nil, tt.Focused("Search"))
+	if m.menu.Peek() != nil || !tt.Focused("Search") {
+		t.Errorf("menu %v, search focused %v", m.menu.Peek() != nil, tt.Focused("Search"))
 	}
 }
 
 func TestNamesExchangeRatesInRefreshOnlyWhenTheyAreOn(t *testing.T) {
 	f := newFake(always(safari))
 	f.settings.CurrencyRates = true
-	_, tt := open(t, f)
+	m, tt := open(t, f)
 	tt.Key(ui.Cmd, ui.KeyK)
-	if _, ok := tt.AccessByRole(ui.RoleOption, "Refresh Apps, Files, and Rates"); !ok {
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Refresh Apps, Files, and Rates"); !ok {
 		t.Errorf("texts %q", tt.Texts())
 	}
 	tt.Key(0, ui.KeyEscape)
 	f.settings.CurrencyRates = false
+	m.Stale()
 	tt.Key(ui.Cmd, ui.KeyK)
-	if _, ok := tt.AccessByRole(ui.RoleOption, "Refresh Apps and Files"); !ok {
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Refresh Apps and Files"); !ok {
 		t.Errorf("texts %q", tt.Texts())
 	}
 }
@@ -627,8 +629,8 @@ func TestStartsOverWhenTheLauncherOpens(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyK)
 	m.Show(core.CategoryClipboard)
 	tt.Frame()
-	if f.lastSearch() != (searched{"", core.CategoryClipboard}) || m.query != "" || m.menu != nil || !tt.Focused("Search") {
-		t.Errorf("last search %+v, query %q, menu %v", f.lastSearch(), m.query, m.menu != nil)
+	if f.lastSearch() != (searched{"", core.CategoryClipboard}) || m.query.Peek() != "" || m.menu.Peek() != nil || !tt.Focused("Search") {
+		t.Errorf("last search %+v, query %q, menu %v", f.lastSearch(), m.query.Peek(), m.menu.Peek() != nil)
 	}
 }
 
@@ -697,7 +699,7 @@ func TestShowsActionErrors(t *testing.T) {
 	}
 	// The next edit clears it.
 	tt.Type("s")
-	if m.notice != "" || tt.HasText("This app is no longer installed.") {
+	if m.notice.Peek() != "" || tt.HasText("This app is no longer installed.") {
 		t.Error("the error stayed after an edit")
 	}
 }
@@ -719,8 +721,8 @@ func TestLeavesModBackspaceToTheFieldWithNothingToDelete(t *testing.T) {
 	m, tt := open(t, f)
 	tt.Type("hello world")
 	tt.Key(ui.Cmd, ui.KeyBackspace)
-	if m.query == "hello world" || len(f.runs) != 0 {
-		t.Errorf("query %q, runs %+v", m.query, f.runs)
+	if m.query.Peek() == "hello world" || len(f.runs) != 0 {
+		t.Errorf("query %q, runs %+v", m.query.Peek(), f.runs)
 	}
 }
 
@@ -758,7 +760,7 @@ func TestClearsTheHistoryFromTheClipboardTabAfterAsking(t *testing.T) {
 	wantRuns(t, f, ran{core.ClearClipboard{}, ""})
 	// Mod+K lists it there too.
 	tt.Key(ui.Cmd, ui.KeyK)
-	if _, ok := tt.AccessByRole(ui.RoleOption, "Clear Clipboard History"); !ok {
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Clear Clipboard History"); !ok {
 		t.Error("the menu has no Clear Clipboard History")
 	}
 }
@@ -771,16 +773,16 @@ func TestEscapeClosesTheMenuThenHides(t *testing.T) {
 	tt.Type("saf")
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Key(0, ui.KeyEscape)
-	if m.menu != nil || m.query != "saf" || f.hidden != 0 {
-		t.Fatalf("menu %v, query %q, hidden %d", m.menu != nil, m.query, f.hidden)
+	if m.menu.Peek() != nil || m.query.Peek() != "saf" || f.hidden != 0 {
+		t.Fatalf("menu %v, query %q, hidden %d", m.menu.Peek() != nil, m.query.Peek(), f.hidden)
 	}
 	tt.KeyRepeat(0, ui.KeyEscape)
 	if f.hidden != 0 {
 		t.Fatal("a held Escape hid the launcher")
 	}
 	tt.Key(0, ui.KeyEscape)
-	if f.hidden != 1 || m.query != "saf" {
-		t.Errorf("hidden %d, query %q", f.hidden, m.query)
+	if f.hidden != 1 || m.query.Peek() != "saf" {
+		t.Errorf("hidden %d, query %q", f.hidden, m.query.Peek())
 	}
 }
 
@@ -811,12 +813,12 @@ func TestOpensTheActionsOfARowOnRightClick(t *testing.T) {
 	if !ok {
 		t.Fatal("no Restart row")
 	}
-	tt.RightClickAt(r.X+r.W/2, r.Y+r.H/2)
+	tt.RightClickAt(ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	tt.Frame()
-	if selectedRow(tt, "Safari", "Restart") != "Restart" || m.menu == nil {
-		t.Fatalf("selected %q, menu %v", selectedRow(tt, "Safari", "Restart"), m.menu != nil)
+	if selectedRow(tt, "Safari", "Restart") != "Restart" || m.menu.Peek() == nil {
+		t.Fatalf("selected %q, menu %v", selectedRow(tt, "Safari", "Restart"), m.menu.Peek() != nil)
 	}
-	if _, ok := tt.AccessByRole(ui.RoleOption, "Run"); !ok {
+	if _, ok := tt.AccessByRole(ui.RoleListItem, "Run"); !ok {
 		t.Error("the menu has no Run")
 	}
 }
@@ -826,7 +828,7 @@ func TestMarksPinnedResults(t *testing.T) {
 	pinned.Pinned = true
 	f := newFake(always(pinned))
 	_, tt := open(t, f)
-	if _, ok := tt.Access("Pinned"); !ok {
+	if _, ok := tt.AccessNamed("Pinned"); !ok {
 		t.Error("no pinned mark")
 	}
 }
@@ -836,7 +838,7 @@ func TestFollowsTheDesktopsAppearance(t *testing.T) {
 	_, tt := open(t, f)
 	for _, c := range []struct {
 		dark bool
-		want ui.Color
+		want s.Color
 	}{{false, kit.Light.Paper}, {true, kit.Dark.Paper}, {false, kit.Light.Paper}} {
 		tt.SetDark(c.dark)
 		got := tt.Image().RGBAAt(2, 300)

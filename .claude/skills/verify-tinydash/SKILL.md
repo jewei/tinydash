@@ -23,7 +23,7 @@ V=.claude/skills/verify-tinydash/verify.sh
 export TD_RUN=proof-1          # names the box and the evidence folder; default "local"
 $V build                       # Docker image + this run's linux binaries; prints BUILD (commit, sha256, arch)
 $V launch                      # start the box, seed it, start TinyDash, wait until ready
-$V launch --env K=V --stub P --without-lib L   # the same, with a changed environment (below)
+$V launch --env K=V --stub P   # the same, with a changed environment (below)
 $V doctor                      # read-only health check; exit 1 on a failure
 $V auto <mygo-automation args> # e.g. $V auto snapshot -i ; $V auto key Enter --settle
 $V ref '[tab] "Clipboard"'     # the ref (@eN) of the first snapshot line that holds the text
@@ -33,7 +33,7 @@ $V evidence <name>             # <name>.png, <name>.tree.txt, <name>.windows.txt
 $V cleanup                     # copy app.log to the run folder, stop the box; evidence stays
 ```
 
-`box.sh` runs inside the container (`start`, `doctor`); `verify.sh` calls it. `Dockerfile` defines the image `tinydash-verify` (Ubuntu 24.04, Xvfb, openbox, xdotool, xclip, GTK 3, libayatana-appindicator3-1, dbus-x11, sqlite3, fonts-dejavu-core).
+`box.sh` runs inside the container (`start`, `doctor`); `verify.sh` calls it. `Dockerfile` defines the image `tinydash-verify` (Ubuntu 24.04, Xvfb, openbox, xdotool, xclip, GTK 4, dbus-x11, sqlite3, fonts-dejavu-core).
 
 The `mygo-automation` guide for the pinned mygo version: `$V auto skills`. Read it once if you need a command that this file does not show.
 
@@ -46,17 +46,16 @@ The `mygo-automation` guide for the pinned mygo version: `$V auto skills`. Read 
    - It waits (30 s maximum) until the socket answers, `windows` lists `TinyDash`, and the log has `Indexed applications` and `Indexed files`. Then it prints those log lines, for example `apps=1` and `files=4`. `tinydash.db` starts empty and migrates on the first start.
 3. Ready output ends with `ready: tinydash-verify-<run>, evidence in .local/verify/runs/<run>` and the panel shows as `w1 [content] "TinyDash" focused`.
 
-SQLite: mygo's SQLite plugin downloads `libmygo-sqlite3.so` on first use and checks its SHA-256. The box sets `XDG_CACHE_HOME=/cache`, mounted from `.local/verify/cache/`, so the download happens once and later runs reuse the checked file. The first launch needs network access to GitHub releases.
+SQLite: mygo's SQLite plugin downloads `libSqlitecore.so` on first use and checks its SHA-256. It reads the address and the checksum from its source folder, at the path the app was built from, so `launch` mounts that folder read-only. The box sets `XDG_CACHE_HOME=/cache`, mounted from `.local/verify/cache/`, so the download happens once and later runs reuse the checked file. The first launch needs network access to GitHub releases.
 
 ### Launch options
 
-The app reads the desktop, its programs, and its libraries once, at start. To test what it does on another Linux desktop, change them with options to `launch`, never inside a running box. Each option can repeat.
+The app reads the desktop and its programs once, at start. To test what it does on another Linux desktop, change them with options to `launch`, never inside a running box. Each option can repeat.
 
 - `--env KEY=VALUE` sets a variable for the box and the app, such as `XDG_CURRENT_DESKTOP=GNOME` or `XDG_SESSION_TYPE=x11`. `DISPLAY`, `PATH`, and `XDG_CACHE_HOME` stay the box's own.
 - `--stub NAME` puts a program `NAME` first on `PATH`. It appends `NAME <args>` to `/scratch/stub-calls` and succeeds. Use it to prove which program and arguments the app runs, such as `loginctl lock-session`, without running the real one.
-- `--without-lib NAME` moves `/usr/lib/*/NAME.so*` out of the loader's path, such as `libayatana-appindicator3`. The launch fails if the box has no such library.
 
-`launch` writes the options to `LAUNCH` in the run folder, and `doctor` checks each stub and hidden library. See [the Linux desktop journey](features/linux-desktop.md).
+`launch` writes the options to `LAUNCH` in the run folder, and `doctor` checks each stub. See [the Linux desktop journey](features/linux-desktop.md).
 
 ## Doctor
 
@@ -74,12 +73,12 @@ It also prints any `WARN`/`ERROR` lines from the app. Run doctor first whenever 
 ## Drive
 
 - **Handles.** Elements have no app-set keys except the result rows. The List gives each row its result ID as its key: `key=app:/root/.local/share/applications/verify-notes.desktop`, `key=file:/root/Documents/projects/roadmap-2027.md`, `key='"calc:12 * 8"'`, `key=clip:2`. Everything else is a label: `[textField] "Search"`, `[tab] "All"` … `"System"`, `[list] "Results"`, `[button] "Actions"`, `[dialog] "Actions"` with `[textField] "Search actions"`, `[dialog] "Alias for <title>"` with `[button] "Save Alias"`, and `[button] "Turn On Clipboard History"`. Get the ref of a label with `$V ref '<line text>'`, or read it from the last diff.
-- **Each result shows as two `listItem` lines.** The first has the key. The second is the row itself, and it is `checked` while it is selected. Enter runs the `checked` row.
+- **Each result shows as two `listItem` lines.** The first has the key. The second is the row itself, and it says `selected` when it is chosen. Enter runs the `selected` row.
 - **Type as the user does.** The search field has focus when the panel shows. Use `$V auto type "<text>" --settle`, then `$V auto key Enter --settle` (the main action), `CmdOrCtrl+Enter` (the second action), `CmdOrCtrl+K` (the actions menu), `Tab` (the next tab), and `Escape`. `fill <ref> ""` empties a field.
 - **Wait for state, not time.** Use `$V auto wait --text "<text>" --timeout 5s`, `wait --gone <ref>`, or `--settle` on an action. Work that the app does on a goroutine, such as turning on clipboard history or the capture tick, draws after `--settle` returns. Wait for its text.
 - **An action that hides the panel** sometimes prints `warning: the window did not settle in 10s`: a hidden window draws no more frames. Check the result with `$V auto windows` and the side effect, not with the diff.
 - **Restarting the app inside a box** is not supported. Clean up and launch again. A second instance quits at once because of the single-instance lock.
-- **Show and hide** the panel with `$V show` and `$V hide`. They press the real shortcut on the virtual display and wait until `$V auto windows` shows `focused` or `hidden`. Do not press the shortcut with a raw `xdotool key`: a press within `blurWithin` (400 ms) of a hide by Enter or a digit counts as the cause of that blur, so the panel stays hidden. `$V show` waits out that window. Each does nothing when the panel is already in its state, and says `already focused` or `already hidden: no key pressed` on stderr; to start a fresh query on a shown panel, empty the field instead.
+- **Show and hide** the panel with `$V show` and `$V hide`. They press the real shortcut on the virtual display and wait until `$V auto windows` shows `focused` or `hidden`. A line with both, `focused hidden`, is a hidden panel. Do not press the shortcut with a raw `xdotool key`: a press within `blurWithin` (400 ms) of a hide by Enter or a digit counts as the cause of that blur, so the panel stays hidden. `$V show` waits out that window. Each does nothing when the panel is already in its state, and says `already focused` or `already hidden: no key pressed` on stderr; to start a fresh query on a shown panel, empty the field instead.
 
 ## Evidence
 

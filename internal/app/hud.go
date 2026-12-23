@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -25,11 +26,11 @@ type hud struct {
 	// display, not of the display the message was on last.
 	area func() mygo.Rectangle
 
-	// message, shown, and fading belong to the main thread. shown counts
+	// message, fading, and shown belong to the main thread. shown counts
 	// the messages, so only the newest one fades and hides the panel.
-	message string
+	message ui.Signal[string]
+	fading  ui.Signal[bool]
 	shown   uint64
-	fading  bool
 }
 
 // hudWindow is what hud needs of its *mygo.Window.
@@ -37,7 +38,6 @@ type hudWindow interface {
 	Update(fn func())
 	SetPosition(x, y int)
 	ShowInactive()
-	SetIgnoreMouseEvents(ignore bool)
 	Hide()
 }
 
@@ -48,16 +48,17 @@ func newHUD(launcher *mygo.Window) *hud {
 		return mygo.Screen.DisplayMatching(launcher.Bounds()).WorkArea
 	}}
 	h.window = mygo.NewWindow(mygo.WindowOptions{
-		Title:         "TinyDash Message",
-		Panel:         true,
-		Hidden:        true,
-		Frameless:     true,
-		Transparent:   true,
-		DisableShadow: true,
-		DisableResize: true,
-		Width:         hudWidth,
-		Height:        hudHeight,
-		Content:       ui.View(h.view),
+		Title:             "TinyDash Message",
+		Panel:             true,
+		Hidden:            true,
+		Frameless:         true,
+		Transparent:       true,
+		DisableShadow:     true,
+		DisableResize:     true,
+		IgnoreMouseEvents: true,
+		Width:             hudWidth,
+		Height:            hudHeight,
+		Content:           ui.View(h.view),
 	})
 	return h
 }
@@ -70,14 +71,14 @@ func (h *hud) show(text string) {
 	h.window.Update(func() {
 		h.shown++
 		shown := h.shown
-		h.message, h.fading = text, false
+		h.message.Set(text)
+		h.fading.Set(false)
 		h.window.SetPosition(hudSpot(h.area(), hudWidth, hudHeight))
 		h.window.ShowInactive()
-		h.window.SetIgnoreMouseEvents(true)
 		h.after(hudShownFor, func() {
 			h.window.Update(func() {
 				if h.shown == shown {
-					h.fading = true
+					h.fading.Set(true)
 				}
 			})
 		})
@@ -98,18 +99,16 @@ func hudSpot(area mygo.Rectangle, w, h int) (x, y int) {
 }
 
 // view draws the pill. It keeps one dark look in both themes, as system
-// messages do.
-func (h *hud) view(c *ui.Context) {
-	opacity := float32(1)
-	if h.fading {
-		opacity = 0
-	}
-	ui.Row(c).Fill().Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-		pill := ui.Row(c).Height(36).Padding(0, 16).Gap(8).AlignItems(ui.Center).Radius(18).
-			Background(ui.Hex("#24201ce6")).TextColor(ui.Hex("#f4eddf")).Role(ui.RoleStatus)
-		pill.Opacity(pill.Animate("fade", opacity, hudFade)).Children(func() {
-			ui.Icon(c, checkGlyph).FontSize(16)
-			ui.Text(c, h.message).FontWeight(600)
+// messages do. It fades out only: a new message shows at once.
+func (h *hud) view() {
+	ui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
+		ui.Row().Role(ui.RoleStatus).Style(
+			s.Height(36), s.Padding(0, 16), s.Gap(8), s.Align(s.Center), s.Radius(18),
+			s.Background(s.Hex("#24201ce6")), s.TextColor(s.Hex("#f4eddf")),
+			s.When(h.fading.Get, s.Opacity(0), ui.Animate(&ui.Transition{Animation: ui.Animation{Duration: hudFade}, Opacity: true})),
+		).Children(func() {
+			ui.Icon(checkGlyph).Style(s.FontSize(16))
+			ui.Text(&h.message).Style(s.FontWeight(s.Semibold))
 		})
 	})
 }

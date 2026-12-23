@@ -26,11 +26,12 @@ type Backend interface {
 	// is the result whose main action this is, for usage ranking, or "".
 	Run(action core.Action, from core.ID, done func(error))
 	// Settings are the settings that change this view. The launcher reads
-	// them as it draws, so a change in Settings shows at once.
+	// them when it shows and after Stale, so a change in Settings shows at
+	// once.
 	Settings() ViewSettings
 	// FileIcon is the system icon of a file result, or nil while there is
 	// none. Loading one reads the disk, so the app loads and caches it
-	// outside the frame.
+	// outside the frame, and IconsLoaded has the view ask again.
 	FileIcon(path string) *ui.Bitmap
 	// PauseShortcuts turns the launcher shortcut and every hotkey off while
 	// the hotkey dialog records, so pressing one records it instead of

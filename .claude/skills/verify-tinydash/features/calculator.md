@@ -21,7 +21,7 @@ Preconditions:
 - A freshly launched box. `$V doctor` passes, and `TinyDash` is `focused`.
 - `$V sql 'select count(*) from calculations'` prints `0`.
 
-- **Type the expression.** Run `$V auto type "12 * 8" --settle`. The diff adds `[listItem] "96" key="calc:12 * 8"` and a `checked` `"96"` row with `= 12 * 8` and `Calculation`. The footer reads `Copy Result`.
+- **Type the expression.** Run `$V auto type "12 * 8" --settle`. The diff adds `[listItem] "96" key="calc:12 * 8"` and a `selected` `"96"` row with `= 12 * 8` and `Calculation`. The footer reads `Copy Result`.
 - **Capture before copying.** Run `$V evidence calc-1-answer`.
 - **Copy with Enter.** Run `$V auto key Enter --settle`. Then `$V auto windows` says `hidden`.
 - **Side effect: X clipboard.** Run `$V box 'xclip -selection clipboard -o' | tee .local/verify/runs/$TD_RUN/calc-2-clipboard.txt`. It prints `96`.

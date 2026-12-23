@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/jewei/tinydash/internal/core"
-	"github.com/jewei/tinydash/internal/platform"
 )
 
 // Usage is the help text of the command line. The Rust app took the same
@@ -98,6 +97,12 @@ func Main(opts Options) error {
 		return nil
 	}
 	mygo.App.SetName("TinyDash")
+	// mygo writes crash.log there when TinyDash crashes. Its own choice is
+	// one more folder, which --data-dir would not move. Start reports a
+	// folder that cannot be found.
+	if dirs, err := opts.folders(); err == nil {
+		mygo.App.SetPath(mygo.PathLogs, dirs.Data)
+	}
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	mygo.App.OnWindowAllClosed(func() {})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -120,12 +125,6 @@ func Main(opts Options) error {
 		}
 	})
 	mygo.App.WhenReady(func() {
-		// GTK has started, and no window exists yet. Setting the class
-		// earlier is overwritten while GTK starts, and a window shown
-		// first keeps the capitalized class.
-		if err := platform.AlignWindowClass(); err != nil {
-			slog.Warn("Could not set the window class", "error", err)
-		}
 		opts.Launch.Background = opts.Launch.Background || mygo.App.WasOpenedAtLogin()
 		started, err := Start(ctx, opts)
 		if err != nil {
