@@ -4,6 +4,8 @@ What changed in each release of TinyDash, newest first. The format follows [Keep
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-23
+
 ### Added
 
 - Linux has an `.rpm` package for Fedora and openSUSE.
@@ -322,7 +324,8 @@ A rewrite: the same keyboard-first launcher, with much less code.
 
 The first public release: search apps, files, folders, and clipboard history; calculate, convert units, currencies, dates, and times; find emoji; generate passwords; clean URLs; and search the web.
 
-[Unreleased]: https://github.com/jewei/tinydash/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/jewei/tinydash/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/jewei/tinydash/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/jewei/tinydash/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/jewei/tinydash/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/jewei/tinydash/compare/v0.8.0...v0.9.0
