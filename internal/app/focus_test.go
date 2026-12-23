@@ -110,6 +110,63 @@ func (f *fakeTime) After(d time.Duration) <-chan time.Time {
 	return f.fire
 }
 
+// noHold keeps nothing running.
+func noHold() (release func()) { return func() {} }
+
+// The OS may slow a hidden app, so a running phase asks it not to, and
+// only a running phase does.
+func TestTheFocusClockKeepsTheAppAtFullSpeedOnlyWhileAPhaseRuns(t *testing.T) {
+	clock := newFocusClock(focusOn())
+	start := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	clocks := &fakeTime{now: start, waits: make(chan time.Duration, 8), fire: make(chan time.Time)}
+	holds := make(chan string, 8)
+	hold := func() (release func()) {
+		holds <- "held"
+		return func() { holds <- "released" }
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		clock.run(ctx, clocks.Now, clocks.After, hold, func(focus.Finished) {}, func() {})
+		close(stopped)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	next := func(want string) {
+		t.Helper()
+		select {
+		case got := <-holds:
+			if got != want {
+				t.Fatalf("%s, want %s", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("never %s", want)
+		}
+	}
+	control := func(c focus.Control) {
+		t.Helper()
+		if err := clock.control(c, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	control(focus.Start)
+	next("held")
+	control(focus.Pause)
+	next("released")
+	control(focus.Start)
+	next("held")
+	<-clocks.waits
+	<-clocks.waits
+	clocks.set(start.Add(time.Hour))
+	clocks.fire <- time.Time{}
+	next("released")
+	if len(holds) != 0 {
+		t.Errorf("then %s", <-holds)
+	}
+}
+
 // After a wall clock set back, the clock pulls in the phase's end and
 // tells the pane, which would show a countdown held at its full length.
 func TestTheFocusClockPullsInAnEndThatASetBackClockPushedOut(t *testing.T) {
@@ -123,7 +180,7 @@ func TestTheFocusClockPullsInAnEndThatASetBackClockPushedOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() {
-		clock.run(ctx, clocks.Now, clocks.After, func(focus.Finished) {}, func() { moved <- struct{}{} })
+		clock.run(ctx, clocks.Now, clocks.After, noHold, func(focus.Finished) {}, func() { moved <- struct{}{} })
 		close(stopped)
 	}()
 	defer func() {
@@ -155,7 +212,7 @@ func TestTheFocusClockReportsAFocusEndAndThenABreakEnd(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
-		clock.run(ctx, clocks.Now, clocks.After, func(f focus.Finished) { finished <- f }, func() {})
+		clock.run(ctx, clocks.Now, clocks.After, noHold, func(f focus.Finished) { finished <- f }, func() {})
 		close(stopped)
 	}()
 	defer func() {

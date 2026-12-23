@@ -207,7 +207,8 @@ func Start(ctx context.Context, opts Options) (*App, error) {
 	go a.watchClipboard()
 	go a.refreshRates(false)
 	go a.refreshWeather(false)
-	go a.focus.run(ctx, time.Now, time.After, a.focusFinished, func() { a.panel.Update(a.model.WidgetsChanged) })
+	keepRunning := func() func() { return mygo.Power.KeepRunning("The focus timer is running") }
+	go a.focus.run(ctx, time.Now, time.After, keepRunning, a.focusFinished, func() { a.panel.Update(a.model.WidgetsChanged) })
 	open(a, opts.Launch, false)
 	return a, nil
 }
