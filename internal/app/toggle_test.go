@@ -5,18 +5,41 @@ import (
 	"time"
 )
 
-// A shortcut press that itself blurred the panel hides it; a later press
-// shows it again.
-func TestTheShortcutThatBlurredThePanelLeavesItHidden(t *testing.T) {
-	for since, hidden := range map[time.Duration]bool{
-		0:                       true,
-		100 * time.Millisecond:  true,
-		blurWithin:              false,
-		2 * time.Second:         false,
-		time.Since(time.Time{}): false, // never hidden by blur
+// Each press of the shortcut does something: it hides the launcher that the
+// user is in, and else shows it. Hiding the launcher blurs it, so a hidden
+// launcher that just lost focus must show again: a quick press is not lost.
+func TestEveryShortcutPressShowsOrHidesTheLauncher(t *testing.T) {
+	never := time.Since(time.Time{})
+	for _, c := range []struct {
+		name             string
+		visible, focused bool
+		sinceBlur        time.Duration
+		hides            bool
+	}{
+		{"in use", true, true, never, true},
+		{"its own press took the focus (X11)", true, false, 5 * time.Millisecond, true},
+		{"behind another app for a while", true, false, blurWithin, false},
+		{"hidden for a while", false, false, 2 * time.Second, false},
+		{"hidden by the press just before", false, false, 100 * time.Millisecond, false},
+		{"hidden, and never blurred", false, false, never, false},
 	} {
-		if blurWasThisPress(since) != hidden {
-			t.Errorf("%v after a blur: stays hidden %v, want %v", since, !hidden, hidden)
+		if got := pressHides(c.visible, c.focused, c.sinceBlur); got != c.hides {
+			t.Errorf("%s: hides %v, want %v", c.name, got, c.hides)
+		}
+	}
+}
+
+// A held shortcut does not toggle at each auto-repeat, but the quickest
+// presses by hand all count.
+func TestAHeldShortcutIsNotManyPresses(t *testing.T) {
+	for since, repeat := range map[time.Duration]bool{
+		33 * time.Millisecond:   true,
+		40 * time.Millisecond:   true,
+		100 * time.Millisecond:  false,
+		time.Since(time.Time{}): false, // the first press
+	} {
+		if isRepeat(since) != repeat {
+			t.Errorf("%v after a press: repeat %v, want %v", since, !repeat, repeat)
 		}
 	}
 }

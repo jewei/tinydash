@@ -86,35 +86,12 @@ func TestEachStartActsOnItsCommandLine(t *testing.T) {
 }
 
 // Opening the running app from Finder or Spotlight shows the launcher,
-// even when a blur just hid it, which a toggle would leave hidden.
+// even when it is already in use, which a toggle would hide.
 func TestReopeningTheAppShowsTheLauncher(t *testing.T) {
 	f := &fakeOpener{}
 	reopen(f)
 	if got := f.last(); !reflect.DeepEqual(got, []string{"show "}) {
 		t.Errorf("%q, want the launcher shown", got)
-	}
-}
-
-// The shortcut hides the launcher only while the user is in it; a
-// launcher left open behind another window comes forward instead.
-func TestTheShortcutHidesTheLauncherOnlyWhileItIsInUse(t *testing.T) {
-	long := 2 * time.Second
-	for _, c := range []struct {
-		visible, focused bool
-		sinceBlur        time.Duration
-		want             toggleOutcome
-	}{
-		{true, true, long, hideLauncher},
-		{true, false, long, showLauncher},
-		{false, false, long, showLauncher},
-		// X11: the press took the focus; with hide on blur it hid the
-		// launcher, else it left it open without focus.
-		{false, false, 50 * time.Millisecond, leaveLauncher},
-		{true, false, 50 * time.Millisecond, hideLauncher},
-	} {
-		if got := toggleStep(c.visible, c.focused, c.sinceBlur); got != c.want {
-			t.Errorf("visible %v focused %v %v after a blur: %d, want %d", c.visible, c.focused, c.sinceBlur, got, c.want)
-		}
 	}
 }
 
