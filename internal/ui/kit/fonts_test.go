@@ -4,14 +4,15 @@ import (
 	"image"
 	"testing"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // draw renders a line of text in a family and weight, as the views set it.
 func draw(family string, weight int) image.Image {
-	tt := ui.NewTester(func(c *ui.Context) {
-		ui.Column(c).Fill().Background(ui.Hex("#ffffff")).Children(func() {
-			ui.Text(c, "Hamburgefonstiv 0123").Font(family).FontSize(30).FontWeight(weight).TextColor(ui.Hex("#000000"))
+	tt := ui.NewTester(func() {
+		ui.Column().Style(s.Size(s.Fill, s.Fill), s.Background(s.Hex("#ffffff"))).Children(func() {
+			ui.Text("Hamburgefonstiv 0123").Style(s.Font(family), s.FontSize(30), s.FontWeight(weight), s.TextColor(s.Hex("#000000")))
 		})
 	}, 500, 80)
 	return tt.Image()

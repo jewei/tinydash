@@ -6,10 +6,10 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/go-text/typesetting/segmenter"
 	"github.com/jewei/tinydash/internal/core"
-	"github.com/jewei/tinydash/internal/ui/kit"
 )
 
 // The clipboard card and the full JSON view, ported from
@@ -31,8 +31,8 @@ const monoFont = "monospace"
 // card is the clipboard card that shows, or nil: none while the pane is
 // hidden, the clipboard holds none, or the user dismissed it.
 func (m *Model) card() *ClipCard {
-	c := m.widgets.Card
-	if c == nil || c.ID == m.dismissedCard || !m.showsWidgets() {
+	c := m.widgets.Get().Card
+	if c == nil || c.ID == m.dismissedCard.Get() || !m.showsWidgets() {
 		return nil
 	}
 	return c
@@ -41,7 +41,7 @@ func (m *Model) card() *ClipCard {
 // showsJSON reports whether the full JSON view covers the pane.
 func (m *Model) showsJSON() bool {
 	c := m.card()
-	return c != nil && c.JSON != nil && m.jsonFor == c.ID
+	return c != nil && c.JSON != nil && m.jsonFor.Get() == c.ID
 }
 
 // runCard runs the card's main action: it opens the full JSON view, or
@@ -59,16 +59,13 @@ func (m *Model) runCard() {
 
 func (m *Model) dismissCard() {
 	if c := m.card(); c != nil {
-		m.dismissedCard = c.ID
+		m.dismissedCard.Set(c.ID)
 	}
-	m.jsonFor = ""
+	m.jsonFor.Set("")
 }
 
-// openJSON opens the full view of c at its first line.
-func (m *Model) openJSON(c *ClipCard) {
-	m.jsonFor = c.ID
-	m.jsonList.ScrollTo(0, ui.Start)
-}
+// openJSON opens the full view of c.
+func (m *Model) openJSON(c *ClipCard) { m.jsonFor.Set(c.ID) }
 
 // mainLabel names what the card's keys do.
 func mainLabel(c *ClipCard) string {
@@ -83,15 +80,15 @@ func mainLabel(c *ClipCard) string {
 
 // cardMenuItems are the card's actions in the actions menu, the main one
 // with its keys.
-func (m *Model) cardMenuItems() []menuItem {
+func (m *Model) cardMenuItems() []*menuItem {
 	c := m.card()
 	if c == nil {
 		return nil
 	}
-	var items []menuItem
+	var items []*menuItem
 	if c.JSON != nil {
 		// The card the menu showed: a newer one has items of its own.
-		items = append(items, menuItem{label: mainLabel(c), keys: cardKeys, run: func() {
+		items = append(items, &menuItem{label: mainLabel(c), keys: cardKeys, run: func() {
 			if now := m.card(); now != nil && now.ID == c.ID {
 				m.openJSON(now)
 			}
@@ -102,7 +99,7 @@ func (m *Model) cardMenuItems() []menuItem {
 		if i == 0 && c.JSON == nil {
 			keys = cardKeys
 		}
-		items = append(items, menuItem{label: ra.Label, keys: keys, run: func() { m.start(ra, "", "") }})
+		items = append(items, &menuItem{label: ra.Label, keys: keys, run: func() { m.start(ra, "", "") }})
 	}
 	return items
 }
@@ -131,201 +128,191 @@ func jsonSummary(j *ClipJSON) string {
 }
 
 // clipCard shows the card, with its main keys and a Dismiss button.
-func (m *Model) clipCard(c *ui.Context, p kit.Palette, cc *ClipCard) {
-	kind := cardKind(cc)
-	ui.Column(c).Padding(8, 12, 12).Gap(6).Radius(10).Border(1, p.Edge).Background(p.Notice).Clip().
-		Role(ui.RoleGroup).Label(kind + " on the clipboard").Children(func() {
-		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-			ui.Icon(c, cardGlyphs["clipboard"]).FontSize(13).TextColor(p.Accent)
-			ui.Text(c, strings.ToUpper(kind)).FontSize(12).FontWeight(700).TextColor(p.Accent).SingleLine()
+func (m *Model) clipCard(cc ClipCard) {
+	kind := cardKind(&cc)
+	ui.Column().Role(ui.RoleGroup).Label(kind+" on the clipboard").
+		Style(s.Padding(8, 12, 12), s.Gap(6), s.Radius(10), s.BorderWidth(1), s.BorderColor(p.Edge), s.Background(p.Notice), s.Overflow(s.Clip)).Children(func() {
+		ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+			ui.Icon(cardGlyphs["clipboard"]).Style(s.FontSize(13), s.TextColor(p.Accent))
+			ui.Text(strings.ToUpper(kind)).Style(s.FontSize(12), s.FontWeight(700), s.TextColor(p.Accent), s.SingleLine(true))
 			if cc.Color != nil && cc.Color.CopiedAs != "" {
-				badge(c, p, "from "+cc.Color.CopiedAs)
+				badge("from " + cc.Color.CopiedAs)
 			}
-			ui.Box(c).Grow(1)
-			keyCaps(c, p, cardKeys...)
-			ui.Text(c, mainLabel(cc)).FontSize(12).TextColor(p.Muted).SingleLine().Shrink(1)
-			m.iconButton(c, p, "close", "Dismiss", false, m.dismissCard)
+			ui.Spacer()
+			keyCaps(cardKeys...)
+			ui.Text(mainLabel(&cc)).Style(hintText, s.SingleLine(true), s.Shrink(1))
+			m.iconButton("close", "Dismiss", false, m.dismissCard)
 		})
 		switch {
 		case cc.Color != nil:
-			m.colorCard(c, p, cc)
+			m.colorCard(cc)
 		case cc.Time != nil:
-			m.timeCard(c, p, cc)
+			m.timeCard(cc)
 		case cc.JSON != nil:
-			m.jsonCard(c, p, cc)
+			m.jsonCard(cc)
 		}
 	})
 }
 
-func badge(c *ui.Context, p kit.Palette, text string) {
-	ui.Text(c, text).FontSize(12).FontWeight(600).Padding(0, 6).Radius(6).Background(p.Selected).TextColor(p.SelectedInk).SingleLine()
+func badge(text string) {
+	ui.Text(text).Style(s.FontSize(12), s.FontWeight(600), s.Padding(0, 6), s.Radius(6), s.Background(p.Selected), s.TextColor(p.SelectedInk), s.SingleLine(true))
 }
 
 // iconButton is a small button that shows a glyph and is named for
 // assistive technology. The search field keeps the keyboard after a click.
-func (m *Model) iconButton(c *ui.Context, p kit.Palette, glyphName, label string, bordered bool, run func()) {
-	b := ui.ButtonBase(c).Padding(4).Radius(6).Label(label)
-	if bordered {
-		b.Border(1, p.Border)
-	}
-	if b.Hovered() {
-		b.Background(p.Hover)
-	}
-	b.Children(func() {
-		ui.Icon(c, cardGlyphs[glyphName]).FontSize(12).TextColor(p.Muted)
-	}).OnClick(func() {
+func (m *Model) iconButton(glyphName, label string, bordered bool, run func()) {
+	ui.ButtonBase().Label(label).OnClick(func() {
 		run()
 		m.focusInput()
+	}).Style(s.Padding(4), s.Radius(6), s.Hover(s.Background(p.Hover)), s.When(bordered, s.BorderWidth(1), s.BorderColor(p.Border))).Children(func() {
+		ui.Icon(cardGlyphs[glyphName]).Style(s.FontSize(12), s.TextColor(p.Muted))
 	})
 }
 
 // cardButton is one of the JSON card's buttons; the main one is filled.
-func (m *Model) cardButton(c *ui.Context, p kit.Palette, label string, main bool, run func()) {
-	b := ui.ButtonBase(c).Height(28).Padding(0, 10).Radius(6).Label(label)
-	text, weight := p.Ink, 400
-	switch {
-	case main:
-		b.Background(p.Accent)
-		text, weight = p.AccentIn, 600
-	case b.Hovered():
-		b.Background(p.Hover).Border(1, p.Border)
-	default:
-		b.Background(p.Paper).Border(1, p.Border)
+func (m *Model) cardButton(label string, main bool, run func()) {
+	look, ink := s.Of(s.Background(p.Paper), outlined), s.TextColor(p.Ink)
+	if main {
+		look, ink = s.Background(p.Accent), s.Of(s.TextColor(p.AccentIn), s.FontWeight(600))
 	}
-	b.Children(func() {
-		ui.Text(c, label).FontSize(12).FontWeight(weight).TextColor(text).SingleLine()
-	}).OnClick(func() {
+	ui.ButtonBase().Label(label).OnClick(func() {
 		run()
 		m.focusInput()
+	}).Style(s.Height(28), s.Padding(0, 10), s.Radius(6), look).Children(func() {
+		ui.Text(label).Style(s.FontSize(12), s.SingleLine(true), ink)
 	})
 }
 
 // cardRows shows labeled values, each with a button that copies it by the
 // action of its index.
-func (m *Model) cardRows(c *ui.Context, p kit.Palette, cc *ClipCard) {
-	ui.Column(c).Grow(1).Shrink(1).Gap(2).Justify(ui.SpaceBetween).Children(func() {
+func (m *Model) cardRows(cc ClipCard) {
+	ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(2), s.Justify(s.SpaceBetween)).Children(func() {
 		for i, row := range cc.Rows {
-			ui.Row(c).Height(24).Gap(6).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, row.Label).Width(40).FontSize(12).FontWeight(600).TextColor(p.Muted).SingleLine()
-				ui.Text(c, row.Value).Font(monoFont).FontSize(12).TextColor(p.Ink).SingleLine().Grow(1).Shrink(1)
+			ui.Row().Style(s.Height(24), s.Gap(6), s.Align(s.Center)).Children(func() {
+				ui.Text(row.Label).Style(hintText, s.Width(40), s.FontWeight(600), s.SingleLine(true))
+				ui.Text(row.Value).Style(code, s.SingleLine(true), s.Grow(1), s.Shrink(1))
 				if i < len(cc.Actions) {
-					m.iconButton(c, p, "copy", "Copy "+row.Label, true, func() { m.start(cc.Actions[i], "", "") })
+					m.iconButton("copy", "Copy "+row.Label, true, func() { m.start(cc.Actions[i], "", "") })
 				}
 			})
 		}
 	})
 }
 
-func (m *Model) colorCard(c *ui.Context, p kit.Palette, cc *ClipCard) {
+var code = s.Of(s.Font(monoFont), s.FontSize(12), s.TextColor(p.Ink))
+
+func (m *Model) colorCard(cc ClipCard) {
 	col := cc.Color
-	ui.Row(c).Gap(12).AlignItems(ui.Stretch).Children(func() {
-		ui.Box(c).Width(56).Radius(6).Border(1, p.Border).Background(ui.Hex(col.Hex))
-		m.cardRows(c, p, cc)
+	ui.Row().Style(s.Gap(12), s.Align(s.Stretch)).Children(func() {
+		ui.Box().Style(s.Width(56), s.Radius(6), s.BorderWidth(1), s.BorderColor(p.Border), s.Background(s.Hex(col.Hex)))
+		m.cardRows(cc)
 	})
-	ui.Row(c).Gap(8).Children(func() {
+	ui.Row().Style(s.Gap(8)).Children(func() {
 		// Fixed white and black: they show the color on each, in either
 		// theme.
-		contrastBox(c, "white", ui.Hex("#ffffff"), ui.Hex("#302a24"), p.Rule, col.Hex, col.OnWhite)
-		contrastBox(c, "black", ui.Hex("#1c1915"), ui.Hex("#f4eddf"), p.Rule, col.Hex, col.OnBlack)
+		contrastBox("white", s.Hex("#ffffff"), s.Hex("#302a24"), col.Hex, col.OnWhite)
+		contrastBox("black", s.Hex("#1c1915"), s.Hex("#f4eddf"), col.Hex, col.OnBlack)
 	})
 }
 
-func contrastBox(c *ui.Context, on string, background, ink, rule ui.Color, hex string, k Contrast) {
-	ui.Row(c).Grow(1).Shrink(1).Basis(0).Gap(6).AlignItems(ui.Center).Padding(4, 6).Radius(6).Border(1, rule).
-		Background(background).Clip().Role(ui.RoleGroup).Label("Contrast on " + on).Children(func() {
-		ui.Text(c, "Aa").FontWeight(700).TextColor(ui.Hex(hex)).Shrink(0)
-		ui.Text(c, k.Ratio+" on "+on).FontSize(12).TextColor(ink).SingleLine().Grow(1).Shrink(1)
-		ui.Text(c, k.Grade).FontSize(12).FontWeight(700).TextColor(ink).SingleLine().Shrink(0)
+func contrastBox(on string, background, ink s.Color, hex string, k Contrast) {
+	small := s.Of(s.FontSize(12), s.TextColor(ink), s.SingleLine(true))
+	ui.Row().Role(ui.RoleGroup).Label("Contrast on "+on).
+		Style(s.Grow(1), s.Shrink(1), s.Basis(0), s.Gap(6), s.Align(s.Center), s.Padding(4, 6), s.Radius(6), s.BorderWidth(1), s.BorderColor(p.Rule), s.Background(background), s.Overflow(s.Clip)).Children(func() {
+		ui.Text("Aa").Style(s.FontWeight(700), s.TextColor(s.Hex(hex)), s.NoShrink(true))
+		ui.Text(k.Ratio+" on "+on).Style(small, s.Grow(1), s.Shrink(1))
+		ui.Text(k.Grade).Style(small, s.FontWeight(700), s.NoShrink(true))
 	})
 }
 
-func (m *Model) timeCard(c *ui.Context, p kit.Palette, cc *ClipCard) {
+func (m *Model) timeCard(cc ClipCard) {
 	t := cc.Time
 	unit := "seconds"
 	if t.Milliseconds {
 		unit = "milliseconds"
 	}
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, t.Raw).Font(monoFont).FontWeight(500).TextColor(p.Ink).SingleLine()
-		badge(c, p, unit)
-		ui.Box(c).Grow(1)
-		ui.Text(c, t.Relative).FontWeight(600).TextColor(p.Accent).SingleLine()
+	ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+		ui.Text(t.Raw).Style(s.Font(monoFont), s.FontWeight(500), s.TextColor(p.Ink), s.SingleLine(true))
+		badge(unit)
+		ui.Spacer()
+		ui.Text(t.Relative).Style(s.FontWeight(600), s.TextColor(p.Accent), s.SingleLine(true))
 	})
-	m.cardRows(c, p, cc)
+	m.cardRows(cc)
 }
 
-func (m *Model) jsonCard(c *ui.Context, p kit.Palette, cc *ClipCard) {
+func (m *Model) jsonCard(cc ClipCard) {
 	j := cc.JSON
-	ui.Text(c, jsonSummary(j)).FontSize(12).TextColor(p.Muted).SingleLine()
+	boxed := s.Of(code, s.SingleLine(true), s.Radius(6), s.BorderWidth(1), s.BorderColor(p.Edge), s.Background(p.Paper))
+	ui.Text(jsonSummary(j)).Style(hintText, s.SingleLine(true))
 	if len(j.Keys) > 0 {
-		ui.Row(c).Gap(4).Clip().Role(ui.RoleList).Label("Keys").Children(func() {
+		ui.Row().Role(ui.RoleList).Label("Keys").Style(s.Gap(4), s.Overflow(s.Clip)).Children(func() {
 			for _, k := range j.Keys {
-				ui.RichText(c,
-					ui.Span{Text: k.Name, Color: p.Ink},
-					ui.Span{Text: k.Hint, Color: p.Muted},
-				).Font(monoFont).FontSize(12).SingleLine().Shrink(0).Padding(1, 6).Radius(6).
-					Border(1, p.Edge).Background(p.Paper).Role(ui.RoleListItem)
+				ui.Spans([]ui.Span{{Text: k.Name}, {Text: k.Hint, Style: s.TextColor(p.Muted)}}).
+					Role(ui.RoleListItem).Style(boxed, s.NoShrink(true), s.Padding(1, 6))
 			}
 		})
 	}
-	ui.Text(c, j.Minified).Font(monoFont).FontSize(12).TextColor(p.Ink).SingleLine().
-		Padding(5, 8).Radius(6).Border(1, p.Edge).Background(p.Paper)
-	ui.Row(c).Gap(6).Children(func() {
-		m.cardButton(c, p, "View Full", true, func() { m.openJSON(cc) })
+	ui.Text(j.Minified).Style(boxed, s.Padding(5, 8))
+	ui.Row().Style(s.Gap(6)).Children(func() {
+		m.cardButton("View Full", true, func() { m.openJSON(&cc) })
 		for _, ra := range cc.Actions {
-			m.cardButton(c, p, strings.Replace(ra.Label, " JSON", "", 1), false, func() { m.start(ra, "", "") })
+			m.cardButton(strings.Replace(ra.Label, " JSON", "", 1), false, func() { m.start(ra, "", "") })
 		}
 	})
 }
 
 // jsonView shows the whole JSON in place of the pane, with line numbers.
 // Escape or Back closes it.
-func (m *Model) jsonView(c *ui.Context, p kit.Palette, cc *ClipCard) {
+func (m *Model) jsonView(cc ClipCard) {
 	j := cc.JSON
-	ui.Column(c).Grow(9).Background(p.Paper).BorderWidth(0, 0, 0, 1).BorderColor(p.Rule).Clip().
-		Role(ui.RoleDialog).Label("Clipboard JSON").Children(func() {
-		ui.Row(c).Padding(10, 12).Gap(8).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.Rule).Children(func() {
-			m.iconButton(c, p, "back", "Back to widgets", true, func() { m.jsonFor = "" })
-			ui.Column(c).Grow(1).Shrink(1).Children(func() {
-				ui.Text(c, "Clipboard JSON").FontWeight(700).TextColor(p.Ink).SingleLine()
-				ui.Text(c, jsonSummary(j)).FontSize(12).TextColor(p.Muted).SingleLine()
+	ui.Column().Role(ui.RoleDialog).Label("Clipboard JSON").
+		Style(s.Grow(9), s.Basis(0), s.Background(p.Paper), s.BorderWidth(0, 0, 0, 1), s.BorderColor(p.Rule), s.Overflow(s.Clip)).Children(func() {
+		ui.Row().Style(s.Padding(10, 12), s.Gap(8), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Rule)).Children(func() {
+			m.iconButton("back", "Back to widgets", true, func() { m.jsonFor.Set("") })
+			ui.Column().Style(s.Grow(1), s.Shrink(1)).Children(func() {
+				ui.Text("Clipboard JSON").Style(s.FontWeight(700), s.TextColor(p.Ink), s.SingleLine(true))
+				ui.Text(jsonSummary(j)).Style(hintText, s.SingleLine(true))
 			})
-			if pretty, ok := prettyAction(cc); ok {
-				m.cardButton(c, p, "Copy Pretty", false, func() { m.start(pretty, "", "") })
+			if pretty, ok := prettyAction(&cc); ok {
+				m.cardButton("Copy Pretty", false, func() { m.start(pretty, "", "") })
 			}
-			keyCaps(c, p, "esc")
+			keyCaps("esc")
 		})
-		rows := len(j.Lines)
-		if j.MoreLines > 0 {
-			rows++
+		// The rows are the numbers of the lines, and one more for the note
+		// about the lines left out.
+		rows := make([]int, len(j.Lines), len(j.Lines)+1)
+		for i := range rows {
+			rows[i] = i
 		}
-		ui.List(c, &m.jsonList, rows, func(i int) {
-			if i == len(j.Lines) {
-				note := formatCount(j.MoreLines) + " more lines."
-				if _, ok := prettyAction(cc); ok {
-					note += " Copy Pretty has all of them."
-				}
-				ui.Text(c, note).
-					FontSize(12).TextColor(p.Muted).Padding(8, 12, 8, 48)
+		if j.MoreLines > 0 {
+			rows = append(rows, len(j.Lines))
+		}
+		// A click leaves the keyboard with the search field.
+		ui.List(rows, func(i int) int { return i }, func(i int, _ ui.ListRow) {
+			if i < len(j.Lines) {
+				jsonLine(i+1, j.Lines[i])
 				return
 			}
-			// A click leaves the keyboard with the search field.
-			jsonLine(c, p, i+1, j.Lines[i]).OnClick(m.focusInput)
-		}).Grow(1).Padding(8, 12, 8, 0).Label("Lines")
+			note := formatCount(j.MoreLines) + " more lines."
+			if _, ok := prettyAction(&cc); ok {
+				note += " Copy Pretty has all of them."
+			}
+			ui.Text(note).Style(hintText, s.Padding(8, 12, 8, 48))
+		}).Label("Lines").RowStyle(bareRow).KeepFocus().Style(s.Grow(1), s.Padding(8, 12, 8, 0))
 	})
 }
 
-func jsonLine(c *ui.Context, p kit.Palette, number int, line JSONLine) ui.Element {
-	return ui.Row(c).Gap(12).AlignItems(ui.Start).Children(func() {
-		ui.Text(c, strconv.Itoa(number)).Font(monoFont).FontSize(12).TextColor(p.Muted).Opacity(0.7).Width(36).TextAlign(ui.End).SingleLine()
+func jsonLine(number int, line JSONLine) {
+	ui.Row().Style(s.Gap(12), s.Align(s.Start)).Children(func() {
+		ui.Text(strconv.Itoa(number)).Style(code, s.TextColor(p.Muted), s.Opacity(0.7), s.Width(36), s.TextAlign(s.End), s.SingleLine(true))
 		spans := make([]ui.Span, 0, len(line.Tokens)+1)
 		if line.Indent > 0 {
 			spans = append(spans, ui.Span{Text: strings.Repeat("  ", line.Indent)})
 		}
 		for _, t := range line.Tokens {
-			spans = append(spans, ui.Span{Text: breakable(t.Text), Color: tokenColor(p, t.Kind)})
+			spans = append(spans, ui.Span{Text: breakable(t.Text), Style: s.TextColor(tokenColor(t.Kind))})
 		}
-		ui.RichText(c, spans...).Font(monoFont).FontSize(12).PreserveSpaces().Grow(1).Shrink(1)
+		ui.Spans(spans).PreserveSpaces().Style(code, s.Grow(1), s.Shrink(1))
 	})
 }
 
@@ -364,7 +351,7 @@ func breakable(text string) string {
 // whole.
 const breakEvery = 16
 
-func tokenColor(p kit.Palette, kind JSONTokenKind) ui.Color {
+func tokenColor(kind JSONTokenKind) s.Color {
 	switch kind {
 	case JSONKeyToken:
 		return p.Accent
@@ -391,9 +378,9 @@ func prettyAction(cc *ClipCard) (core.ResultAction, bool) {
 
 // formatCount writes n with thousands separators, as 1,002.
 func formatCount(n int) string {
-	s := strconv.Itoa(n)
-	for i := len(s) - 3; i > 0; i -= 3 {
-		s = s[:i] + "," + s[i:]
+	digits := strconv.Itoa(n)
+	for i := len(digits) - 3; i > 0; i -= 3 {
+		digits = digits[:i] + "," + digits[i:]
 	}
-	return s
+	return digits
 }

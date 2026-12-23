@@ -3,60 +3,59 @@ package launcher
 import (
 	"strconv"
 	"strings"
-	"unicode/utf8"
+	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jewei/tinydash/internal/core"
+	"github.com/jewei/tinydash/internal/settings"
 	"github.com/jewei/tinydash/internal/ui/kit"
 )
 
+// p holds the colors of the launcher, for the light and the dark theme.
+var p = kit.Colors
+
+var page = s.Size(s.Fill, s.Fill)
+
 // View builds the panel's content: give it to the window as ui.View(m.View).
-func (m *Model) View(c *ui.Context) {
-	p := kit.Themed(c, m.backend.Settings().Theme)
-	inNote := c.Focused(m.note.field)
-	// The menu and the dialogs take the keyboard while they show; keys
-	// behind them must not act. Keys in the note type there: Mod+J,
-	// Escape, Tab, and Shift+Tab leave it, for the search field.
-	switch {
-	case m.overlay():
-	case inNote:
-		for _, b := range noteKeymap {
-			c.OnShortcut(b.mods, b.key, func() { b.run(m, c.ShortcutRepeated()) })
-		}
-	default:
+// It runs once; what it shows follows the model's signals.
+func (m *Model) View() {
+	kit.Themed(func() settings.Theme { return m.settings.Get().Theme })
+	m.shortcuts()
+	m.followNote()
+	var actions ui.Element
+	ui.Column().ObserveInput(m.observe).OnPointerMove(m.pointerMoved).Style(page).Children(func() {
+		m.searchBar()
+		m.tabBar()
+		m.noticeBar()
+		m.body()
+		actions = m.footer()
+	})
+	m.overlays(actions)
+}
+
+// shortcuts binds the keymaps. The menu and the dialogs take the keyboard
+// while they show; keys behind them must not act. Keys in the note type
+// there: Mod+J, Escape, Tab, and Shift+Tab leave it, for the search field.
+func (m *Model) shortcuts() {
+	c := ui.Current()
+	bind := func(b binding) {
+		ui.Shortcut(b.mods, b.key, func() { b.run(m, c.ShortcutRepeated()) })
+	}
+	ui.Show(func() bool { return !m.overlay() && !m.note.focused.Get() }, func() {
 		for _, b := range keymap {
-			if b.when == nil || b.when(m) {
-				c.OnShortcut(b.mods, b.key, func() { b.run(m, c.ShortcutRepeated()) })
+			if b.when == nil {
+				bind(b)
+			} else {
+				ui.Show(func() bool { return b.when(m) }, func() { bind(b) })
 			}
 		}
-	}
-	m.noteFrame(c, inNote)
-	var actions ui.Element
-	ui.Column(c).Fill().ObserveInput(m.observe).Children(func() {
-		m.searchBar(c, p)
-		m.tabBar(c, p)
-		switch {
-		case m.notice != "":
-			noticeBar(c, p, m.notice, nil)
-		case m.warning() != "":
-			noticeBar(c, p, m.warning(), func() {
-				m.dismissWarning()
-				m.focusInput()
-			})
-		}
-		m.body(c, p)
-		actions = m.footer(c, p)
 	})
-	switch {
-	case m.confirm != nil:
-		m.confirmView(c, p)
-	case m.alias != nil:
-		m.aliasView(c, p)
-	case m.hotkey != nil:
-		m.hotkeyView(c, p)
-	case m.menu != nil:
-		m.menuView(c, p, actions)
-	}
+	ui.Show(func() bool { return !m.overlay() && m.note.focused.Get() }, func() {
+		for _, b := range noteKeymap {
+			bind(b)
+		}
+	})
 }
 
 // observe notes whether the last key came as a repeat; a press of the
@@ -69,172 +68,268 @@ func (m *Model) observe(ev ui.InputEvent) {
 		m.repeat = false
 	case ui.InputPointerUp:
 		// A press on a bar that is let go of moves the panel no more.
-		if m.dragPending {
-			m.dragPending = false
-			m.backend.DragEnded()
-		}
+		m.endDrag()
 	}
 }
 
-func (m *Model) searchBar(c *ui.Context, p kit.Palette) {
-	ui.Row(c).Padding(16, 24, 8, 24).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Icon(c, glyphs["search"]).FontSize(20).TextColor(p.Accent)
-		field := ui.TextInputBase(c, &m.query).Bind(&m.input).AutoFocus().Grow(1).FontSize(22).
-			Placeholder("Search apps, files, clipboard, and more").Label("Search")
-		// The field takes Enter and its editing keys, such as Mod+Backspace,
-		// before any shortcut; it leaves those the keymap does not take.
-		field.OnTextKey(func(k ui.TextKey) bool { return m.press(k.Mods, k.Key, m.repeat) })
-		if field.Changed() {
-			m.edited()
-		}
-		// A query put in the field, as Up brings one back, is typed on at
-		// its end.
-		if m.caretToEnd {
-			n := utf8.RuneCountInString(m.query)
-			field.SetTextSelection(n, n)
-			m.caretToEnd = false
+func (m *Model) endDrag() {
+	if m.dragPending {
+		m.dragPending = false
+		m.backend.DragEnded()
+	}
+}
+
+// pointerMoved notes where the pointer is in the window, over what does not
+// follow it itself.
+func (m *Model) pointerMoved(x, y float32) { m.pointer = ui.Point{X: x, Y: y} }
+
+// onPointed runs fn as the pointer moves over el. Only a real move counts,
+// to another place in the window: an event under a still pointer, as when
+// a modifier changes, must not take the selection from the keyboard.
+func (m *Model) onPointed(el ui.Element, fn func()) {
+	el.OnPointerMove(func(x, y float32) {
+		wx, wy := el.LocalToWindow(x, y)
+		if at := (ui.Point{X: wx, Y: wy}); at != m.pointer {
+			m.pointer = at
+			fn()
 		}
 	})
 }
 
-func (m *Model) tabBar(c *ui.Context, p kit.Palette) {
-	tabs := m.tabs()
-	m.dragArea(ui.Row(c).Padding(4, 16, 12, 16).Gap(4).AlignItems(ui.Center).BorderWidth(0, 0, 1, 0).BorderColor(p.Rule)).Children(func() {
-		ui.Row(c).Gap(4).Role(ui.RoleTabList).Label("Categories").Grow(1).Children(func() {
-			for _, tab := range tabs {
-				chosen := tab == m.category
-				t := ownPress(ui.ButtonBase(c)).Padding(4, 12).Radius(999).Role(ui.RoleTab).Label(categoryLabels[tab]).AccessSelected(chosen)
-				ink, weight := p.Muted, 400
-				switch {
-				case chosen:
-					t.Background(p.Selected)
-					ink, weight = p.SelectedInk, 600
-				case t.Hovered():
-					t.Background(p.Hover)
-				}
-				t.Children(func() { ui.Text(c, categoryLabels[tab]).TextColor(ink).FontWeight(weight) })
-				t.OnClick(func() {
-					m.setCategory(tab)
-					m.input.Focus()
-				})
-			}
-		})
-		if len(tabs) > 1 {
-			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				keyCaps(c, p, "Tab")
-				ui.Text(c, "next").FontSize(12).TextColor(p.Muted)
-			})
+// part shows a piece of the view for the data that read gives, or nothing
+// for nil. It makes the piece anew only when the data changes, not each
+// time it is loaded.
+func part[T any](read func() *T, show func(T)) {
+	data := ui.NewMemoFunc(read, same[*T])
+	ui.DynamicOn(data.Get, func(v *T) {
+		if v != nil {
+			show(*v)
 		}
+	})
+}
+
+// clock is the window's time, set again after next, which says how long
+// what it shows stays right, or 0 for ever. It is no timer that polls, and
+// it stands still while the panel is away.
+func (m *Model) clock(next func(now time.Time) time.Duration) *ui.Signal[time.Time] {
+	c := ui.Current()
+	now := ui.NewSignal(c.Now())
+	ui.Watch(m.shown.Get, func(shown, _ bool) {
+		if !shown {
+			return
+		}
+		cancel := func() {}
+		var tick func()
+		tick = func() {
+			now.Set(c.Now())
+			if wait := next(now.Peek()); wait > 0 {
+				cancel = c.After(wait, tick)
+			}
+		}
+		tick()
+		ui.OnCleanup(func() { cancel() })
+	})
+	return now
+}
+
+func (m *Model) searchBar() {
+	ui.Row().Style(s.Padding(16, 24, 8, 24), s.Gap(12), s.Align(s.Center)).Children(func() {
+		ui.Icon(glyphs["search"]).Style(s.FontSize(20), s.TextColor(p.Accent))
+		m.input = ui.TextInputBase(m.query).Placeholder("Search apps, files, clipboard, and more").OnChange(m.edited).
+			// The field takes Enter and its editing keys, such as
+			// Mod+Backspace, before any shortcut; it leaves those the keymap
+			// does not take.
+			OnTextKey(func(k ui.TextKey) bool { return m.press(k.Mods, k.Key, m.repeat) })
+		m.input.AutoFocus().Label("Search").Style(s.Grow(1), s.FontSize(22))
+	})
+}
+
+var (
+	tabStyle  = s.Of(s.Padding(4, 12), s.Radius(999))
+	tabChosen = s.Of(s.Background(p.Selected), s.Hover(s.Background(p.Selected)))
+	tabHover  = s.Hover(s.Background(p.Hover))
+)
+
+func (m *Model) tabBar() {
+	m.dragArea(ui.Row(), s.Padding(4, 16, 12, 16), s.Gap(4), s.Align(s.Center), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Rule)).Children(func() {
+		ui.Row().Role(ui.RoleTabList).Label("Categories").Style(s.Gap(4), s.Grow(1)).Children(func() {
+			ui.For(m.tabs, func(tab core.Category) core.Category { return tab }, func(tab core.Category) {
+				chosen := func() bool { return m.category.Get() == tab }
+				m.barButton(ui.ButtonBase()).Role(ui.RoleTab).Label(categoryLabels[tab]).AccessSelected(chosen).OnClick(func() {
+					m.setCategory(tab)
+					m.focusSearch()
+				}).Style(tabStyle, tabHover, s.When(chosen, tabChosen)).Children(func() {
+					ui.Text(categoryLabels[tab]).Style(s.TextColor(p.Muted), s.When(chosen, s.TextColor(p.SelectedInk), s.FontWeight(600)))
+				})
+			})
+		})
+		ui.Show(func() bool { return len(m.tabs()) > 1 }, func() {
+			ui.Row().Style(s.Gap(4), s.Align(s.Center)).Children(func() {
+				keyCaps("Tab")
+				ui.Text("next").Style(hintText)
+			})
+		})
 	})
 }
 
 // dragArea makes the empty parts of a bar move the panel, which has no
 // title bar; its buttons still take their clicks. The focus stays in the
-// search field, so typing goes on after the move.
-func (m *Model) dragArea(bar ui.Element) ui.Element {
-	return bar.DragWindow().KeepFocus().HandleInput(func(ev ui.InputEvent) bool {
-		drag, take := barPress(ev)
-		if drag {
+// search field, so typing goes on after the move. A double press does
+// nothing: on a title bar it would maximize, and the panel is not that
+// kind of window.
+func (m *Model) dragArea(bar ui.Element, look ...s.Attr) ui.Element {
+	return bar.DragWindow().OnWindowDoubleClick(func() {}).ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerDown && ev.Button == 0 && ev.Clicks < 2 {
 			m.dragPending = true
 			m.backend.DragStarted()
 		}
-		return take
-	})
+	}).Style(look...)
 }
 
-// barPress decides a press on a drag area. A single press moves the window,
-// so the area leaves it to mygo. A double press is taken here: mygo would
-// treat it as a title bar's double-click, which maximizes on Linux and zooms
-// or minimizes on macOS, and the panel is not that kind of window.
-func barPress(ev ui.InputEvent) (startsDrag, taken bool) {
-	if ev.Kind != ui.InputPointerDown || ev.Button != 0 {
-		return false, false
-	}
-	if ev.Clicks >= 2 {
-		return false, true
-	}
-	return true, false
-}
-
-// ownPress keeps a press on a control inside a drag area from reaching
-// the area's handler: mygo gives a press to the innermost element with an
-// input function, and the press is the control's click, not a drag.
-func ownPress(control ui.Element) ui.Element {
-	return control.HandleInput(func(ui.InputEvent) bool { return false })
-}
-
-// noticeBar says what went wrong under the tabs. A startup warning has a
-// Dismiss button; an action's failure goes with the next edit.
-func noticeBar(c *ui.Context, p kit.Palette, text string, dismiss func()) {
-	ui.Row(c).Padding(8, 24).Gap(8).AlignItems(ui.Center).Background(p.Notice).Role(ui.RoleAlert).Children(func() {
-		ui.Icon(c, glyphs["warning"]).FontSize(16)
-		ui.Text(c, text).FontSize(12).Grow(1)
-		if dismiss != nil {
-			footerButton(c, p, "Dismiss", []string{"esc"}).OnClick(dismiss)
+// barButton is a control inside a drag area: a press on it is its click,
+// not a drag. The area hears the press first, so the control takes back
+// what the area told the app.
+func (m *Model) barButton(control ui.Element) ui.Element {
+	return control.ObserveInput(func(ev ui.InputEvent) {
+		if ev.Kind == ui.InputPointerDown {
+			m.endDrag()
 		}
 	})
 }
 
-// body shows the results, and beside them the widget pane on an empty All
-// search, or else the selected result's details.
-func (m *Model) body(c *ui.Context, p kit.Palette) {
-	m.loadDetails()
-	widgets, details := m.showsWidgets(), m.showsDetails()
-	if !widgets && !details {
-		m.resultsView(c, p)
-		return
-	}
-	// The Solid app split the body 11 to 9 between the results and the pane.
-	ui.Row(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
-		ui.Column(c).Grow(11).Children(func() { m.resultsView(c, p) })
-		if widgets {
-			m.widgetPane(c, p)
-		} else {
-			m.detailsPane(c, p)
-		}
-	})
+// notice is what went wrong. A startup warning has a Dismiss button; an
+// action's failure goes with the next edit.
+type notice struct {
+	text      string
+	dismisses bool
 }
 
-func (m *Model) resultsView(c *ui.Context, p kit.Palette) {
-	rows := m.rows()
-	switch {
-	case m.clipboardOff():
-		empty(c, p, "Clipboard history is off", func() {
-			muted(c, p, "TinyDash saves text you copy, on this computer only. Passwords are skipped.")
-			ui.PrimaryButton(c, "Turn On Clipboard History").OnClick(m.enableClipboard)
-			if m.enableError != "" {
-				ui.Text(c, m.enableError).TextColor(p.Danger).Role(ui.RoleAlert)
+func (m *Model) noticeBar() {
+	ui.DynamicOn(func() notice {
+		if text := m.notice.Get(); text != "" {
+			return notice{text, false}
+		}
+		return notice{m.warning(), true}
+	}, func(n notice) {
+		if n.text == "" {
+			return
+		}
+		ui.Row().Role(ui.RoleAlert).Style(s.Padding(8, 24), s.Gap(8), s.Align(s.Center), s.Background(p.Notice)).Children(func() {
+			ui.Icon(glyphs["warning"]).Style(s.FontSize(16))
+			ui.Text(n.text).Style(s.FontSize(12), s.Grow(1))
+			if n.dismisses {
+				footerButton("Dismiss", "esc").OnClick(func() {
+					m.dismissWarning()
+					m.focusInput()
+				})
 			}
 		})
-	case len(rows) == 0:
-		m.emptyResults(c, p)
-	default:
-		m.list.Key = func(i int) any { return rows[i].ID }
-		m.list.Label = func(i int) string { return rows[i].Title }
-		ui.List(c, &m.list, len(rows), func(i int) { m.row(c, p, rows[i], i) }).Grow(1).Padding(8).Label("Results")
-	}
+	})
 }
+
+type pane uint8
+
+const (
+	noPane pane = iota
+	widgetsPane
+	jsonPane
+	detailsOfResult
+)
+
+// pane is what shows beside the results: the widget pane on an empty All
+// search, or the full JSON view over it, or else the selected result's
+// details.
+func (m *Model) pane() pane {
+	switch {
+	case m.showsJSON():
+		return jsonPane
+	case m.showsWidgets():
+		return widgetsPane
+	case m.showsDetails():
+		return detailsOfResult
+	}
+	return noPane
+}
+
+func (m *Model) body() {
+	ui.Watch(m.wantedDetails, func(want, _ wantedDetails) { m.loadDetails(want) })
+	// The Solid app split the body 11 to 9 between the results and the pane.
+	ui.Row().Style(s.Grow(1), s.Height(0), s.Align(s.Stretch)).Children(func() {
+		ui.Column().Style(s.Grow(11), s.Basis(0)).Children(m.resultsView)
+		ui.DynamicOn(m.pane, func(shows pane) {
+			switch shows {
+			case widgetsPane:
+				m.widgetPane()
+			case jsonPane:
+				part(m.card, m.jsonView)
+			case detailsOfResult:
+				m.detailsPane()
+			}
+		})
+	})
+}
+
+// resultsState is what the results area shows: the list, or why it is
+// empty.
+type resultsState struct {
+	list, clipboardOff, typed bool
+	category                  core.Category
+}
+
+func (m *Model) resultsState() resultsState {
+	switch {
+	case m.clipboardOff():
+		return resultsState{clipboardOff: true}
+	case len(m.rows()) > 0:
+		return resultsState{list: true}
+	case strings.TrimSpace(m.query.Get()) != "":
+		return resultsState{typed: true}
+	}
+	return resultsState{category: m.category.Get()}
+}
+
+func (m *Model) resultsView() {
+	ui.DynamicOn(m.resultsState, func(state resultsState) {
+		switch {
+		case state.list:
+			m.list = ui.List(m.rows, func(r core.Result) core.ID { return r.ID }, m.row).
+				Label("Results").Role(ui.RoleListBox).RowStyle(bareRow).KeepFocus().Style(s.Grow(1), s.Padding(8))
+		case state.clipboardOff:
+			empty("Clipboard history is off", func() {
+				muted("TinyDash saves text you copy, on this computer only. Passwords are skipped.")
+				ui.PrimaryButton("Turn On Clipboard History").OnClick(m.enableClipboard).Style(s.AlignSelf(s.Stretch))
+				alert(m.enableError.Get)
+			})
+		default:
+			m.emptyResults(state)
+		}
+	})
+}
+
+// bareRow takes away the look mygo gives the rows of a list.
+var bareRow = s.Of(s.Padding(0), s.Background(s.Transparent))
 
 // emptyResults says what an empty list means, by tab, before and after
 // typing.
-func (m *Model) emptyResults(c *ui.Context, p kit.Palette) {
-	q := strings.TrimSpace(m.query)
+func (m *Model) emptyResults(state resultsState) {
 	switch {
-	case q != "":
-		empty(c, p, "No results", func() { muted(c, p, "Nothing matches “"+q+"”.") })
-	case m.category == core.CategoryClipboard:
-		empty(c, p, "Nothing copied yet", func() { muted(c, p, "Text you copy appears here, newest first.") })
-	case m.category == core.CategorySnippets:
-		empty(c, p, "No snippets yet", func() {
-			muted(c, p, "Save text you type often, or links you open with a keyword.")
-			ui.PrimaryButton(c, "Add in Settings").OnClick(m.openSettings)
+	case state.typed:
+		empty("No results", func() {
+			muted(func() string { return "Nothing matches “" + strings.TrimSpace(m.query.Get()) + "”." })
 		})
-	case m.category == core.CategoryFiles:
-		empty(c, p, "Search your files", func() {
-			muted(c, p, "Type part of a file or folder name. Choose the folders in Settings.")
+	case state.category == core.CategoryClipboard:
+		empty("Nothing copied yet", func() { muted("Text you copy appears here, newest first.") })
+	case state.category == core.CategorySnippets:
+		empty("No snippets yet", func() {
+			muted("Save text you type often, or links you open with a keyword.")
+			ui.PrimaryButton("Add in Settings").OnClick(m.openSettings)
+		})
+	case state.category == core.CategoryFiles:
+		empty("Search your files", func() {
+			muted("Type part of a file or folder name. Choose the folders in Settings.")
 		})
 	default:
-		empty(c, p, "What do you need?", func() {
+		empty("What do you need?", func() {
 			for _, tip := range []string{
 				"Type an app, file, snippet, or emoji name",
 				"Calculate 12 * 8, 5 ft to cm, 100 usd to eur; = lists past results",
@@ -242,128 +337,145 @@ func (m *Model) emptyResults(c *ui.Context, p kit.Palette) {
 				"Generate password, or search the web with g rust",
 				"? lists every keyword; ↑ brings back a past search",
 			} {
-				muted(c, p, "• "+tip)
+				muted("• " + tip)
 			}
 		})
 	}
 }
 
-func empty(c *ui.Context, p kit.Palette, title string, children func()) {
-	ui.Column(c).Grow(1).Padding(24).Gap(12).Justify(ui.Center).Children(func() {
-		ui.Text(c, title).Font(kit.DisplayFont).FontSize(24).TextColor(p.Ink).Role(ui.RoleHeading)
+func empty(title string, children func()) {
+	ui.Column().Style(s.Grow(1), s.Padding(24), s.Gap(12), s.Justify(s.Center)).Children(func() {
+		ui.Text(title).Role(ui.RoleHeading).Style(s.Font(kit.DisplayFont), s.FontSize(24), s.TextColor(p.Ink))
 		children()
 	})
 }
 
-func muted(c *ui.Context, p kit.Palette, text string) ui.Element {
-	return ui.Text(c, text).TextColor(p.Muted)
+func muted[V ui.StringValue](text V) ui.Element { return ui.Text(text).Style(s.TextColor(p.Muted)) }
+
+// selectedInk is the text of a row that chosen says is selected.
+func selectedInk(chosen func() bool) s.Attr {
+	return s.Of(s.TextColor(p.Ink), s.When(chosen, s.TextColor(p.SelectedInk), s.FontWeight(600)))
 }
+
+var (
+	rowStyle  = s.Of(s.Height(52), s.Padding(0, 12), s.Gap(12), s.Align(s.Center), s.Radius(10))
+	rowChosen = s.Of(s.Background(p.Selected), s.BorderWidth(1), s.BorderColor(p.Edge))
+)
 
 // row shows a result: its icon, title, subtitle, and on the right a pin,
 // its kind while selected, and the key that runs it.
-func (m *Model) row(c *ui.Context, p kit.Palette, r core.Result, i int) {
-	chosen := i == m.selected
-	row := ui.Row(c).Height(52).Padding(0, 12).Gap(12).AlignItems(ui.Center).Radius(10).
-		Role(ui.RoleOption).Label(r.Title).AccessSelected(chosen)
-	title := p.Ink
-	if chosen {
-		row.Background(p.Selected).Border(1, p.Edge)
-		title = p.SelectedInk
-	}
-	row.Children(func() {
-		m.icon(c, p, r, 32)
-		ui.Column(c).Grow(1).Gap(1).Children(func() {
-			t := ui.Text(c, r.Title).TextColor(title).SingleLine()
-			if chosen {
-				t.FontWeight(600)
-			}
-			if r.Subtitle != "" {
-				ui.Text(c, r.Subtitle).FontSize(12).TextColor(p.Muted).SingleLine()
-			}
-		})
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if r.Pinned {
-				ui.Icon(c, glyphs["pin"]).FontSize(13).TextColor(p.Muted).Label("Pinned")
-			}
-			if chosen {
-				ui.Text(c, kinds[r.Kind].label).FontSize(12).TextColor(p.Muted)
-			}
-			if i < 9 {
-				keyCaps(c, p, modKey, strconv.Itoa(i+1))
-			}
-		})
-	})
-	// Moving the pointer onto a row selects it. Only a real move counts:
-	// mygo sends InputPointerMove only when the pointer's position in the
-	// window changed, never for a list that scrolls, or new results that
-	// come, under a still pointer, so those never take the selection from
-	// the keyboard.
-	row.HandleInput(func(ev ui.InputEvent) bool {
-		if ev.Kind == ui.InputPointerMove && i < len(m.rows()) {
-			m.selected = i
-		}
-		return false
-	})
+func (m *Model) row(r core.Result, lr ui.ListRow) {
+	chosen := func() bool { return lr.Index() == m.selected.Get() }
+	lr.Element().Label(r.Title).AccessSelected(chosen)
+	row := ui.Row().KeepFocus()
+	m.onPointed(row, func() { m.selected.Set(lr.Index()) })
 	// A click runs the row the user sees; a right-click opens its actions.
-	row.OnClick(func() {
-		m.selected = i
-		m.runRow(i, 0)
+	row.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind == ui.PointerPress && opensMenu(ev.Button, ev.Mods) {
+			m.selected.Set(lr.Index())
+			m.openMenu()
+		}
+	}).OnClick(func() {
+		if opensMenu(0, ui.Current().Modifiers()) {
+			return
+		}
+		m.selected.Set(lr.Index())
+		m.runRow(lr.Index(), 0)
 		m.focusInput()
+	}).Style(rowStyle, s.When(chosen, rowChosen)).Children(func() {
+		m.icon(r, 32)
+		ui.Column().Style(s.Grow(1), s.Gap(1)).Children(func() {
+			ui.Text(r.Title).Style(s.SingleLine(true), selectedInk(chosen))
+			if r.Subtitle != "" {
+				ui.Text(r.Subtitle).Style(hintText, s.SingleLine(true))
+			}
+		})
+		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+			if r.Pinned {
+				ui.Icon(glyphs["pin"]).Label("Pinned").Style(s.FontSize(13), s.TextColor(p.Muted))
+			}
+			ui.Show(chosen, func() { ui.Text(kinds[r.Kind].label).Style(hintText) })
+			ui.Show(func() bool { return lr.Index() < 9 }, func() { rowKeyCaps(lr) })
+		})
 	})
-	if row.RightClicked() {
-		m.selected = i
-		m.openMenu()
-	}
+}
+
+// opensMenu reports whether a press opens a context menu, as the desktop
+// has it: the secondary button, or Control and a click on macOS.
+func opensMenu(button int, mods ui.Modifiers) bool {
+	return button == 1 || mac && button == 0 && mods&ui.Ctrl != 0
 }
 
 // icon is a file's system icon, an emoji, a color swatch, or a glyph, in a
 // square of size: 32 on a row, 56 in the details.
-func (m *Model) icon(c *ui.Context, p kit.Palette, r core.Result, size float32) {
-	scale := size / 32
-	ui.Row(c).Size(size, size).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-		if r.Icon.File != "" {
-			if b := m.backend.FileIcon(r.Icon.File); b != nil {
-				ui.Image(c, b).Size(size, size)
-				return
-			}
+func (m *Model) icon(r core.Result, size float32) {
+	ui.Row().Style(s.Width(size), s.Height(size), s.Justify(s.Center), s.Align(s.Center)).Children(func() {
+		if r.Icon.File == "" {
+			drawnIcon(r, size/32)
+			return
 		}
-		switch {
-		case r.Icon.Emoji != "":
-			ui.Text(c, r.Icon.Emoji).FontSize(26 * scale)
-		case r.Icon.Color != "":
-			ui.Box(c).Size(24*scale, 24*scale).Radius(6*scale).Background(ui.Hex(r.Icon.Color)).Border(1, p.Border)
-		default:
-			name := string(r.Icon.Symbol)
-			if glyphs[name] == nil {
-				name = kinds[r.Kind].glyph
+		// The app loads the icon in the background, and keeps the newest
+		// ones only: an icon that came stays here.
+		var icon *ui.Bitmap
+		file := ui.NewMemo(func() *ui.Bitmap {
+			if icon == nil {
+				m.icons.Get()
+				icon = m.backend.FileIcon(r.Icon.File)
 			}
-			if svg := glyphs[name]; svg != nil {
-				ui.Icon(c, svg).FontSize(19 * scale).TextColor(p.Muted)
+			return icon
+		})
+		ui.DynamicOn(file.Get, func(icon *ui.Bitmap) {
+			if icon != nil {
+				ui.Image(icon).Style(s.Width(size), s.Height(size))
+			} else {
+				drawnIcon(r, size/32)
 			}
-		}
+		})
 	})
 }
 
-// footer shows what Enter runs and the Actions button, which it returns:
-// a press on it must toggle the menu, not close it as a press outside.
-func (m *Model) footer(c *ui.Context, p kit.Palette) ui.Element {
-	var actions ui.Element
-	m.dragArea(ui.Row(c).Height(40).Padding(0, 16).Gap(12).AlignItems(ui.Center).BorderWidth(1, 0, 0, 0).BorderColor(p.Rule)).Children(func() {
-		if r, ok := m.selectedRow(); ok && len(r.Actions) > 0 {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, r.Actions[0].Label).FontSize(12).TextColor(p.Ink)
-				keyCaps(c, p, "↩")
-			})
+func drawnIcon(r core.Result, scale float32) {
+	switch {
+	case r.Icon.Emoji != "":
+		ui.Text(r.Icon.Emoji).Style(s.FontSize(26 * scale))
+	case r.Icon.Color != "":
+		ui.Box().Style(s.Width(24*scale), s.Height(24*scale), s.Radius(6*scale), s.Background(s.Hex(r.Icon.Color)), s.BorderWidth(1), s.BorderColor(p.Border))
+	default:
+		name := string(r.Icon.Symbol)
+		if glyphs[name] == nil {
+			name = kinds[r.Kind].glyph
 		}
-		ui.Box(c).Grow(1)
-		if m.canClearHistory() {
-			ownPress(footerButton(c, p, "Clear History…", nil)).OnClick(func() {
-				m.menu = nil
+		if svg := glyphs[name]; svg != nil {
+			ui.Icon(svg).Style(s.FontSize(19*scale), s.TextColor(p.Muted))
+		}
+	}
+}
+
+// footer shows what Enter runs and the Actions button, which it returns:
+// the menu opens above it.
+func (m *Model) footer() (actions ui.Element) {
+	m.dragArea(ui.Row(), s.Height(40), s.Padding(0, 16), s.Gap(12), s.Align(s.Center), s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Rule)).Children(func() {
+		main := func() string {
+			if r, ok := m.selectedRow(); ok && len(r.Actions) > 0 {
+				return r.Actions[0].Label
+			}
+			return ""
+		}
+		ui.Show(func() bool { return main() != "" }, func() {
+			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
+				ui.Text(main).Style(s.FontSize(12), s.TextColor(p.Ink))
+				keyCaps("↩")
+			})
+		})
+		ui.Spacer()
+		ui.Show(m.canClearHistory, func() {
+			m.barButton(footerButton("Clear History…")).OnClick(func() {
+				m.menu.Set(nil)
 				m.start(clearHistory, "", "")
 			})
-		}
-		actions = ownPress(footerButton(c, p, "Actions", []string{modKey, "K"})).OnClick(func() {
-			if m.menu != nil {
+		})
+		actions = m.barButton(footerButton("Actions", modKey, "K")).OnClick(func() {
+			if m.menu.Peek() != nil {
 				m.closeMenu()
 			} else {
 				m.openMenu()
@@ -373,26 +485,30 @@ func (m *Model) footer(c *ui.Context, p kit.Palette) ui.Element {
 	return actions
 }
 
-func footerButton(c *ui.Context, p kit.Palette, label string, keys []string) ui.Element {
-	b := ui.ButtonBase(c).Padding(4, 8).Radius(6).Label(label)
-	if b.Hovered() {
-		b.Background(p.Hover)
-	}
-	return b.Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(p.Muted)
-			if keys != nil {
-				keyCaps(c, p, keys...)
-			}
-		})
+func footerButton(label string, keys ...string) ui.Element {
+	return ui.ButtonBase().Label(label).Style(s.Padding(4, 8), s.Radius(6), s.Gap(8), s.Hover(s.Background(p.Hover))).Children(func() {
+		ui.Text(label).Style(hintText, s.FontWeight(600))
+		if keys != nil {
+			keyCaps(keys...)
+		}
 	})
 }
 
+var keyCap = s.Of(s.FontSize(11), s.Padding(0, 5), s.Radius(4), s.BorderWidth(1), s.BorderColor(p.Border), s.TextColor(p.Muted))
+
 // keyCaps shows the keys of a shortcut, such as ⌘ K.
-func keyCaps(c *ui.Context, p kit.Palette, keys ...string) {
-	ui.Row(c).Gap(3).Children(func() {
+func keyCaps(keys ...string) {
+	ui.Row().Style(s.Gap(3)).Children(func() {
 		for _, k := range keys {
-			ui.Text(c, k).FontSize(11).Padding(0, 5).Radius(4).Border(1, p.Border).TextColor(p.Muted)
+			ui.Text(k).Style(keyCap)
 		}
+	})
+}
+
+// rowKeyCaps shows the keys that run a row, whose digit follows its place.
+func rowKeyCaps(lr ui.ListRow) {
+	ui.Row().Style(s.Gap(3)).Children(func() {
+		ui.Text(modKey).Style(keyCap)
+		ui.Text(func() string { return strconv.Itoa(lr.Index() + 1) }).Style(keyCap)
 	})
 }

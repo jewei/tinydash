@@ -69,13 +69,16 @@ func (a *App) settingsChanged() {
 	}
 }
 
-// toSettings runs a reply on the main thread and redraws Settings.
+// toSettings runs a reply on the main thread, in the open Settings window.
+// The reply runs also when that window closed: a recording it ends turns the
+// shortcuts on again.
 func (a *App) toSettings(reply func()) {
 	mygo.RunOnMain(func() {
-		reply()
 		if s := a.settings; s != nil {
-			s.window.Invalidate()
+			s.window.Update(reply)
+			return
 		}
+		reply()
 	})
 }
 

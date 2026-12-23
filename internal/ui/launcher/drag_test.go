@@ -22,8 +22,8 @@ func TestPressingTheEmptyBarsKeepsTheSearchFocused(t *testing.T) {
 		{"the tab bar", tabs.Bounds.X + tabs.Bounds.W - 30, tabs.Bounds.Y + tabs.Bounds.H/2},
 		{"the footer", actions.Bounds.X - 60, actions.Bounds.Y + actions.Bounds.H/2},
 	} {
-		tt.Press(at.x, at.y)
-		tt.Release(at.x, at.y)
+		tt.Press(ui.Point{X: at.x, Y: at.y}, 0)
+		tt.Release(ui.Point{X: at.x, Y: at.y})
 		if !tt.Focused("Search") {
 			t.Errorf("a press on %s took the focus from the search field", at.name)
 		}
@@ -44,15 +44,18 @@ func TestPressingABarsControlsStartsNoDrag(t *testing.T) {
 	m.setCategory(core.CategoryClipboard)
 	tt.Frame()
 	for _, name := range []string{"Apps", "Actions", "Clear History…"} {
-		info, ok := tt.Access(name)
+		info, ok := tt.AccessNamed(name)
 		if !ok {
 			t.Fatalf("no %q: %q", name, tt.Texts())
 		}
 		x, y := info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2
-		tt.Press(x, y)
-		tt.Release(x, y)
-		if f.drags != 0 {
-			t.Fatalf("a press on %s started a drag", name)
+		tt.Press(ui.Point{X: x, Y: y}, 0)
+		if f.drags != f.dragEnds {
+			t.Fatalf("a press on %s left a drag under way", name)
+		}
+		tt.Release(ui.Point{X: x, Y: y})
+		if tt.WindowDrags() != 0 {
+			t.Fatalf("a press on %s moved the panel", name)
 		}
 		m.closeMenu()
 		m.cancelConfirm()
@@ -68,35 +71,31 @@ func TestReleasingABarPressEndsTheDrag(t *testing.T) {
 	_, tt := open(t, f)
 	tabs, _ := tt.AccessByRole(ui.RoleTabList, "Categories")
 	x, y := tabs.Bounds.X+tabs.Bounds.W-30, tabs.Bounds.Y+tabs.Bounds.H/2
-	tt.Press(x, y)
+	tt.Press(ui.Point{X: x, Y: y}, 0)
 	if f.drags != 1 || f.dragEnds != 0 {
 		t.Fatalf("drags %d, ends %d after the press", f.drags, f.dragEnds)
 	}
-	tt.Release(x, y)
+	tt.Release(ui.Point{X: x, Y: y})
 	if f.dragEnds != 1 {
 		t.Errorf("ends %d after the release", f.dragEnds)
 	}
 	// A release elsewhere, after no drag, ends nothing.
 	click(t, tt, "Apps")
-	if f.drags != 1 || f.dragEnds != 1 {
+	if f.drags != f.dragEnds || tt.WindowDrags() != 1 {
 		t.Errorf("drags %d, ends %d after a click on a tab", f.drags, f.dragEnds)
 	}
 }
 
-// A double press on a bar must not reach mygo's title bar double-click.
-func TestADoublePressOnABarIsTakenAndStartsNoDrag(t *testing.T) {
-	for _, c := range []struct {
-		ev          ui.InputEvent
-		drag, taken bool
-	}{
-		{ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, Clicks: 1}, true, false},
-		{ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, Clicks: 2}, false, true},
-		{ui.InputEvent{Kind: ui.InputPointerDown, Button: 0, Clicks: 3}, false, true},
-		{ui.InputEvent{Kind: ui.InputPointerDown, Button: 1, Clicks: 1}, false, false},
-		{ui.InputEvent{Kind: ui.InputPointerUp, Button: 0, Clicks: 2}, false, false},
-	} {
-		if drag, taken := barPress(c.ev); drag != c.drag || taken != c.taken {
-			t.Errorf("%+v: drag %v taken %v, want %v %v", c.ev, drag, taken, c.drag, c.taken)
-		}
+// A double press on a bar must not do what one on a title bar does, such
+// as maximize the panel, and starts no drag.
+func TestADoublePressOnABarDoesNothing(t *testing.T) {
+	f := newFake(always(safari))
+	_, tt := open(t, f)
+	x, y := center(t, tt, ui.RoleTabList, "Categories")
+	bar := ui.Point{X: x + 200, Y: y}
+	tt.ClickCount(bar, 2)
+	if f.drags != f.dragEnds || tt.TitleBarDoubleClicks() != 0 || !tt.Focused("Search") {
+		t.Errorf("drags %d, ends %d, title bar double clicks %d, search focused %v",
+			f.drags, f.dragEnds, tt.TitleBarDoubleClicks(), tt.Focused("Search"))
 	}
 }

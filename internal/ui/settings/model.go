@@ -3,6 +3,7 @@ package settings
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,49 +33,41 @@ var sections = []section{general, widgets, clipboard, search, snippets, quicklin
 // elsewhere.
 var modKeys = map[bool]string{true: "⌘", false: "Ctrl"}
 
-// Model is the Settings window's state and behavior. The view reads it and
-// calls its methods; all of it runs on the main thread.
+// Model is the Settings window's state and behavior. The view binds to its
+// signals and calls its methods; all of it runs on the main thread.
 type Model struct {
 	backend Backend
 	// mac and richClipboard say what this OS offers: Spotlight, and saving
-	// images and copied files. Tests set them.
+	// images and copied files. Tests set them before the view is made.
 	mac, richClipboard bool
 
-	section section
+	section ui.Signal[section]
 	// saved is what the backend holds; queue holds the changes on their
 	// way, the first one sent.
-	saved   settings.Settings
-	queue   []pending
+	saved   *ui.Signal[settings.Settings]
+	queue   *ui.Signal[[]pending]
 	sending bool
 	// err is why the last change failed, unless it says so in its own
 	// place (saveOwn), or another error for the page.
-	err string
+	err ui.Signal[string]
 
 	// rec is the launcher shortcut's recorder.
 	rec kit.Recording
 	// steps are the pauses, saves, and resumes of recording, in order;
 	// the first one runs.
-	steps    []func(next func())
-	recorder ui.Handle
-	// recorderFocused is whether the recorder had the focus in the last
-	// frame: losing it stops recording.
-	recorderFocused bool
+	steps []func(next func())
 
 	folders, skipped, cities listEditor
-	limit                    numberField
 	weatherCity              textField
-	// The focus timer's lengths.
-	focusMinutes, shortBreak, longBreak, sessions numberField
-	// moved is the tab whose row a move button moved, for the focus to
-	// follow it.
-	moved *tabMove
+	// moveFocus is the move button with the focus, for the focus to follow
+	// a tab that moves.
+	moveFocus ui.Signal[moveButton]
 
-	hidden, aliases, hotkeys personalList
+	hidden, aliases, hotkeys *personalList
 
-	confirmClear bool
-	clearButton  ui.Handle
+	confirmClear ui.Signal[bool]
 
-	library []LibraryItem
+	library *ui.Signal[[]LibraryItem]
 	editors map[bool]*libraryEditor
 }
 
@@ -86,26 +79,35 @@ type pending struct {
 	own bool
 }
 
-type tabMove struct {
+// moveButton is a button that moves a tab up or down.
+type moveButton struct {
 	category core.Category
 	up       bool
 }
 
 // New returns Settings on General, with the saved settings.
 func New(b Backend) *Model {
-	m := &Model{backend: b, mac: mac, richClipboard: richClipboard, section: general}
+	m := &Model{
+		backend: b, mac: mac, richClipboard: richClipboard,
+		saved:   ui.NewSignalFunc(b.Settings(), same[settings.Settings]),
+		queue:   ui.NewSignalFunc[[]pending](nil, nil),
+		library: ui.NewSignalFunc[[]LibraryItem](nil, slices.Equal),
+		hidden:  newPersonalList(b.Hidden), aliases: newPersonalList(b.Aliases), hotkeys: newPersonalList(b.Hotkeys),
+	}
+	m.section.Set(general)
 	m.editors = map[bool]*libraryEditor{false: newEditor(m, false), true: newEditor(m, true)}
-	m.saved = b.Settings()
 	m.reload()
 	return m
 }
+
+func same[T any](a, b T) bool { return reflect.DeepEqual(a, b) }
 
 // Stale reads the saved settings, the library, and the hidden results
 // again after they changed elsewhere, as in the launcher. A change on its
 // way brings the saved settings back with it.
 func (m *Model) Stale() {
 	if !m.sending {
-		m.saved = m.backend.Settings()
+		m.saved.Set(m.backend.Settings())
 	}
 	m.reload()
 }
@@ -115,10 +117,18 @@ func (m *Model) Stale() {
 func (m *Model) Close() { m.stopRecording("") }
 
 func (m *Model) reload() {
-	m.hidden.items = m.backend.Hidden()
-	m.aliases.items = m.backend.Aliases()
-	m.hotkeys.items = m.backend.Hotkeys()
-	m.library = m.backend.Library()
+	m.reloadPersonal()
+	m.reloadLibrary()
+}
+
+func (m *Model) reloadPersonal() {
+	m.hidden.reload()
+	m.aliases.reload()
+	m.hotkeys.reload()
+}
+
+func (m *Model) reloadLibrary() {
+	m.library.Set(m.backend.Library())
 	for _, ed := range m.editors {
 		ed.listChanged()
 	}
@@ -126,8 +136,8 @@ func (m *Model) reload() {
 
 // values are the saved settings with the changes on their way on top.
 func (m *Model) values() settings.Settings {
-	v := m.saved
-	for _, p := range m.queue {
+	v := m.saved.Get()
+	for _, p := range m.queue.Get() {
 		p.change(&v)
 	}
 	return v
@@ -136,30 +146,34 @@ func (m *Model) values() settings.Settings {
 // save sends a change after those before it, applied to the settings
 // saved by then. done, if set, gets its outcome.
 func (m *Model) save(change func(*settings.Settings), done func(error)) {
-	m.queue = append(m.queue, pending{change: change, done: done})
-	m.send()
+	m.enqueue(pending{change: change, done: done})
 }
 
 // saveOwn is save for a change whose done shows a refusal itself.
 func (m *Model) saveOwn(change func(*settings.Settings), done func(error)) {
-	m.queue = append(m.queue, pending{change: change, done: done, own: true})
+	m.enqueue(pending{change: change, done: done, own: true})
+}
+
+func (m *Model) enqueue(p pending) {
+	m.queue.Set(append(m.queue.Peek(), p))
 	m.send()
 }
 
 func (m *Model) send() {
-	if m.sending || len(m.queue) == 0 {
+	if m.sending || len(m.queue.Peek()) == 0 {
 		return
 	}
 	m.sending = true
-	p := m.queue[0]
+	p := m.queue.Peek()[0]
 	m.backend.UpdateSettings(p.change, func(saved settings.Settings, err error) {
 		m.sending = false
-		m.queue = m.queue[1:]
+		m.queue.Set(m.queue.Peek()[1:])
 		switch {
 		case err == nil:
-			m.saved, m.err = saved, ""
+			m.saved.Set(saved)
+			m.err.Set("")
 		case !p.own:
-			m.err = err.Error()
+			m.err.Set(err.Error())
 		}
 		if p.done != nil {
 			p.done(err)
@@ -169,11 +183,9 @@ func (m *Model) send() {
 }
 
 func (m *Model) open(s section) {
-	m.section = s
+	m.section.Set(s)
 	if s == search {
-		m.hidden.items = m.backend.Hidden()
-		m.aliases.items = m.backend.Aliases()
-		m.hotkeys.items = m.backend.Hotkeys()
+		m.reloadPersonal()
 	}
 }
 
@@ -182,7 +194,6 @@ func (m *Model) open(s section) {
 // recording stops and says why.
 func (m *Model) startRecording() {
 	n := m.rec.Start()
-	m.recorder.Focus()
 	m.then(func(next func()) {
 		m.backend.PauseShortcuts(true, func(err error) {
 			m.rec.Fail(n, err)
@@ -238,9 +249,10 @@ func (m *Model) runStep() {
 	})
 }
 
-// moveTab moves a tab one place up or down, in the saved order.
+// moveTab moves a tab one place up or down, in the saved order. The focus
+// stays on the button pressed, or goes to the other one when the tab came
+// to the top or the bottom, where the first is off.
 func (m *Model) moveTab(category core.Category, up bool) {
-	m.moved = &tabMove{category, up}
 	m.save(func(s *settings.Settings) {
 		tabs := slices.Clone(s.Tabs)
 		from := slices.IndexFunc(tabs, func(t settings.Tab) bool { return t.Category == category })
@@ -254,6 +266,13 @@ func (m *Model) moveTab(category core.Category, up bool) {
 		tabs[from], tabs[to] = tabs[to], tabs[from]
 		s.Tabs = tabs
 	}, nil)
+	switch tabs := m.values().Tabs; category {
+	case tabs[0].Category:
+		up = false
+	case tabs[len(tabs)-1].Category:
+		up = true
+	}
+	m.moveFocus.Set(moveButton{category, up})
 }
 
 // setTab turns a tab's Show or In All switch. A tab is never both hidden
@@ -283,54 +302,63 @@ func (m *Model) setTab(category core.Category, shown bool, on bool) {
 // personalList is a Search list of results the user changed: the hidden
 // ones, the aliases, or the hotkeys, each with a button that undoes it.
 type personalList struct {
-	items []engine.Listed
-	// refocus asks the next frame to put the focus at place focus, after
-	// a removal.
-	refocus bool
-	focus   int
-	err     string
+	read  func() []engine.Listed
+	items *ui.Signal[[]engine.Listed]
+	// focus is the result whose button has the focus, or emptyList.
+	focus ui.Signal[core.ID]
+	err   ui.Signal[string]
 }
 
-// remove undoes the change of the item at index through the backend, then
-// reads the list again and puts the focus on the row now in its place.
-func (l *personalList) remove(id core.ID, index int, undo func(core.ID, func(error)), reload func() []engine.Listed) {
-	l.err = ""
+// emptyList is the personalList focus that stands for the text of an empty
+// list, which takes the focus when no result is left. No result has this ID.
+const emptyList core.ID = "list"
+
+func newPersonalList(read func() []engine.Listed) *personalList {
+	return &personalList{read: read, items: ui.NewSignalFunc[[]engine.Listed](nil, slices.Equal)}
+}
+
+func (l *personalList) reload() { l.items.Set(l.read()) }
+
+// remove undoes the change of a result through the backend, then reads the
+// list again and puts the focus on the row now in its place, or on the
+// text of the empty list, so keyboard users keep their place.
+func (l *personalList) remove(id core.ID, undo func(core.ID, func(error))) {
+	l.err.Set("")
+	at := slices.IndexFunc(l.items.Peek(), func(r engine.Listed) bool { return r.ID == id })
 	undo(id, func(err error) {
 		if err != nil {
-			l.err = err.Error()
+			l.err.Set(err.Error())
 			return
 		}
-		l.items = reload()
-		l.focus, l.refocus = index, true
+		l.reload()
+		next := emptyList
+		if items := l.items.Peek(); len(items) > 0 {
+			next = items[min(max(at, 0), len(items)-1)].ID
+		}
+		l.focus.Set(next)
 	})
 }
 
 func (m *Model) clearHistory() {
-	m.closeClear()
 	m.backend.ClearClipboard(func(err error) {
 		if err != nil {
-			m.err = err.Error()
+			m.err.Set(err.Error())
 		}
 	})
 }
 
-func (m *Model) closeClear() {
-	m.confirmClear = false
-	m.clearButton.Focus()
-}
-
 // listEditor is a list of text, such as folders, with Add and Remove.
 type listEditor struct {
-	draft  string
-	notice string
-	field  ui.Handle
+	draft  ui.Signal[string]
+	notice ui.Signal[string]
+	field  ui.Element
 }
 
-// add adds the draft to the list that get and set read and write in the
+// addTo adds the draft to the list that get and set read and write in the
 // saved settings, unless it is there. The text stays until the save
 // works, so a refused entry can be fixed; the reason shows next to it.
 func (m *Model) addTo(l *listEditor, items []string, limit int, ignoreCase bool, get func(*settings.Settings) *[]string) {
-	value := strings.TrimSpace(l.draft)
+	value := strings.TrimSpace(l.draft.Peek())
 	if len(items) >= limit || value == "" {
 		return
 	}
@@ -341,10 +369,10 @@ func (m *Model) addTo(l *listEditor, items []string, limit int, ignoreCase bool,
 		return item == value
 	}
 	if slices.ContainsFunc(items, same) {
-		l.notice = fmt.Sprintf("“%s” is already in the list.", value)
+		l.notice.Set(fmt.Sprintf("“%s” is already in the list.", value))
 		return
 	}
-	l.notice = ""
+	l.notice.Set("")
 	m.save(func(s *settings.Settings) {
 		list := get(s)
 		if !slices.ContainsFunc(*list, same) {
@@ -353,9 +381,9 @@ func (m *Model) addTo(l *listEditor, items []string, limit int, ignoreCase bool,
 	}, func(err error) {
 		switch {
 		case err != nil:
-			l.notice = err.Error()
-		case strings.TrimSpace(l.draft) == value:
-			l.draft = ""
+			l.notice.Set(err.Error())
+		case strings.TrimSpace(l.draft.Peek()) == value:
+			l.draft.Set("")
 		}
 	})
 }
@@ -363,35 +391,25 @@ func (m *Model) addTo(l *listEditor, items []string, limit int, ignoreCase bool,
 // removeFrom removes item and gives the focus to the field, so it never
 // falls back to the window.
 func (m *Model) removeFrom(l *listEditor, item string, get func(*settings.Settings) *[]string) {
-	l.notice = ""
+	l.notice.Set("")
 	m.save(func(s *settings.Settings) {
 		list := get(s)
 		*list = slices.DeleteFunc(slices.Clone(*list), func(other string) bool { return other == item })
 	}, func(err error) {
 		if err != nil {
-			l.notice = err.Error()
+			l.notice.Set(err.Error())
 		}
 	})
 	l.field.Focus()
 }
 
-// numberField is a whole number that saves when the field loses the focus
-// or Enter is pressed. It shows the saved value while it is not edited.
-type numberField struct {
-	draft   string
-	editing bool
-}
-
-// commit saves the draft, rounded and clamped. An empty or invalid draft
-// restores the saved value instead of saving 0.
-func (m *Model) commit(f *numberField, value, lo, hi int, set func(*settings.Settings, int)) {
-	f.editing = false
-	n, err := strconv.ParseFloat(strings.TrimSpace(f.draft), 64)
+// wholeNumber is the number in a field's draft, rounded and clamped to 1
+// through most. An empty or invalid draft is no number, so the saved value
+// stays instead of becoming 0.
+func wholeNumber(draft string, most int) (int, bool) {
+	n, err := strconv.ParseFloat(strings.TrimSpace(draft), 64)
 	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
-		return
+		return 0, false
 	}
-	clamped := int(min(max(math.Round(n), float64(lo)), float64(hi)))
-	if clamped != value {
-		m.save(func(s *settings.Settings) { set(s, clamped) }, nil)
-	}
+	return int(min(max(math.Round(n), 1), float64(most))), true
 }

@@ -196,7 +196,7 @@ func TestAClickInTheJSONKeepsTheSearchFocused(t *testing.T) {
 	_, tt := showLauncher(t, withCard(jsonCard()))
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyEnter)
 	view, _ := tt.AccessByRole(ui.RoleDialog, "Clipboard JSON")
-	tt.ClickAt(view.Bounds.X+view.Bounds.W/2, view.Bounds.Y+70)
+	tt.ClickAt(ui.Point{X: view.Bounds.X + view.Bounds.W/2, Y: view.Bounds.Y + 70})
 	if !tt.Focused("Search") {
 		t.Error("the search field lost the keyboard")
 	}
@@ -211,8 +211,8 @@ func TestAMenuItemActsOnTheCardItShowed(t *testing.T) {
 	f.widgets.Card = &color
 	m.Stale()
 	chooseItem(t, tt, "View Full JSON")
-	if len(f.runs) != 0 || hasJSONView(tt) || m.jsonFor != "" {
-		t.Errorf("ran %+v; view %v; open for %q", f.runs, hasJSONView(tt), m.jsonFor)
+	if len(f.runs) != 0 || hasJSONView(tt) || m.jsonFor.Peek() != "" {
+		t.Errorf("ran %+v; view %v; open for %q", f.runs, hasJSONView(tt), m.jsonFor.Peek())
 	}
 }
 
@@ -354,7 +354,7 @@ func TestTheMenuListsTheCardsActions(t *testing.T) {
 	m, tt := showLauncher(t, f)
 	tt.Key(ui.Cmd, ui.KeyK)
 	var labels []string
-	for _, item := range m.menu.items {
+	for _, item := range m.menu.Peek().items {
 		labels = append(labels, item.label+" "+strings.Join(item.keys, ""))
 	}
 	if !strings.HasPrefix(strings.Join(labels, "|"), "View Full JSON "+modKey+"⇧↩|Copy Pretty JSON |Copy Minified JSON |") {
@@ -368,7 +368,7 @@ func TestTheMenuListsTheCardsActions(t *testing.T) {
 	f = withCard(colorCard)
 	m, tt = showLauncher(t, f)
 	tt.Key(ui.Cmd, ui.KeyK)
-	if item := m.menu.items[0]; item.label != "Copy HEX" || strings.Join(item.keys, "") != modKey+"⇧↩" {
+	if item := m.menu.Peek().items[0]; item.label != "Copy HEX" || strings.Join(item.keys, "") != modKey+"⇧↩" {
 		t.Errorf("first item %+v", item)
 	}
 	tt.Type("hsl")

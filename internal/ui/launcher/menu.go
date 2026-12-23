@@ -1,17 +1,21 @@
 package launcher
 
 import (
+	"slices"
 	"strings"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/jewei/tinydash/internal/core"
 )
 
 // menu is the open actions menu. It keeps the items it showed as it opened,
 // so a refresh or a new tab cannot change what Enter runs in it.
 type menu struct {
-	items  []menuItem
-	filter string
-	active int
+	items  []*menuItem
+	filter *ui.Signal[string]
+	active *ui.Signal[int]
+	// visible are the items whose label holds every word of the filter.
+	visible *ui.Memo[[]*menuItem]
 }
 
 type menuItem struct {
@@ -20,46 +24,46 @@ type menuItem struct {
 	run   func()
 }
 
-// visible are the items whose label holds every word of the filter.
-func (mn *menu) visible() []menuItem {
-	words := strings.Fields(strings.ToLower(mn.filter))
-	var out []menuItem
-items:
-	for _, item := range mn.items {
-		label := strings.ToLower(item.label)
-		for _, w := range words {
-			if !strings.Contains(label, w) {
-				continue items
-			}
-		}
-		out = append(out, item)
-	}
-	return out
+func newMenu(items []*menuItem) *menu {
+	mn := &menu{items: items, filter: ui.NewSignal(""), active: ui.NewSignal(0)}
+	mn.visible = ui.NewMemoFunc(func() []*menuItem { return matching(items, mn.filter.Get()) }, slices.Equal)
+	return mn
 }
 
-func (m *Model) openMenu() { m.menu = &menu{items: m.menuItems()} }
+func matching(items []*menuItem, filter string) []*menuItem {
+	words := strings.Fields(strings.ToLower(filter))
+	return slices.DeleteFunc(slices.Clone(items), func(item *menuItem) bool {
+		label := strings.ToLower(item.label)
+		return slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(label, w) })
+	})
+}
+
+// activeItem is the item that Enter runs, or nil when none matches.
+func (mn *menu) activeItem() *menuItem {
+	if items, i := mn.visible.Get(), mn.active.Get(); i < len(items) {
+		return items[i]
+	}
+	return nil
+}
+
+func (m *Model) openMenu() { m.menu.Set(newMenu(m.menuItems())) }
 
 func (m *Model) closeMenu() {
-	m.menu = nil
+	m.menu.Set(nil)
 	m.focusInput()
 }
 
-func (m *Model) filterMenu() { m.menu.active = 0 }
-
-func (m *Model) moveMenu(by int) {
-	m.menu.active = max(0, min(m.menu.active+by, len(m.menu.visible())-1))
+func (mn *menu) move(by int) {
+	mn.active.Set(max(0, min(mn.active.Peek()+by, len(mn.visible.Peek())-1)))
 }
 
-// chooseMenu closes the menu, then runs its active item, so a dialog the
-// item opens takes the keyboard.
-func (m *Model) chooseMenu() {
-	items := m.menu.visible()
-	if m.menu.active >= len(items) {
-		return
+// chooseMenu closes the menu, then runs item, so a dialog the item opens
+// takes the keyboard.
+func (m *Model) chooseMenu(item *menuItem) {
+	if item != nil {
+		m.closeMenu()
+		item.run()
 	}
-	item := items[m.menu.active]
-	m.closeMenu()
-	item.run()
 }
 
 // clearHistory is the System command's action, with its words.
@@ -72,17 +76,17 @@ var clearHistory = core.ResultAction{
 // canClearHistory: on the Clipboard tab, clearing it is one key away, not a
 // trip to System.
 func (m *Model) canClearHistory() bool {
-	return m.category == core.CategoryClipboard && !m.clipboardOff()
+	return m.category.Get() == core.CategoryClipboard && !m.clipboardOff()
 }
 
 // menuItems are the selected result's actions, then the clipboard card's,
 // the focus timer's, and Up Next's, as in 0.9.0, then the actions of no
 // result.
-func (m *Model) menuItems() []menuItem {
-	var items []menuItem
+func (m *Model) menuItems() []*menuItem {
+	var items []*menuItem
 	if r, ok := m.selectedRow(); ok {
 		for i, ra := range r.Actions {
-			items = append(items, menuItem{label: ra.Label, keys: shortcutFor(ra.Action, i), run: func() { m.runResult(r, i) }})
+			items = append(items, &menuItem{label: ra.Label, keys: shortcutFor(ra.Action, i), run: func() { m.runResult(r, i) }})
 		}
 	}
 	items = append(items, m.cardMenuItems()...)
@@ -91,17 +95,17 @@ func (m *Model) menuItems() []menuItem {
 		if i == 0 {
 			keys = []string{modKey, "P"}
 		}
-		items = append(items, menuItem{label: a.Label, keys: keys, run: func() { m.controlFocus(a) }})
+		items = append(items, &menuItem{label: a.Label, keys: keys, run: func() { m.controlFocus(a) }})
 	}
 	for _, ra := range m.upNextActions() {
-		items = append(items, menuItem{label: ra.Label, run: func() { m.start(ra, "", "") }})
+		items = append(items, &menuItem{label: ra.Label, run: func() { m.start(ra, "", "") }})
 	}
 	var general []core.ResultAction
 	if m.canClearHistory() {
 		general = append(general, clearHistory)
 	}
 	general = append(general,
-		core.Do(refreshLabel(m.backend.Settings()), core.Refresh{}),
+		core.Do(refreshLabel(m.settings.Peek()), core.Refresh{}),
 		core.Do("Center Launcher", core.CenterLauncher{}),
 		core.Do("Settings", core.OpenSettings{}),
 		core.Do("Quit TinyDash", core.Quit{}),
@@ -111,7 +115,7 @@ func (m *Model) menuItems() []menuItem {
 		if _, ok := ra.Action.(core.OpenSettings); ok {
 			keys = []string{modKey, ","}
 		}
-		items = append(items, menuItem{label: ra.Label, keys: keys, run: func() { m.start(ra, "", "") }})
+		items = append(items, &menuItem{label: ra.Label, keys: keys, run: func() { m.start(ra, "", "") }})
 	}
 	return items
 }

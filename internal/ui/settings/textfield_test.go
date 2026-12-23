@@ -29,7 +29,7 @@ func TestSetsTheWeatherCityAndUnit(t *testing.T) {
 	// Leaving the field saves it too.
 	typeInto(t, tt, "Weather city", "Ipoh", false)
 	press(t, tt, ui.RolePopUpButton, "Temperature")
-	press(t, tt, ui.RoleOption, "Fahrenheit (°F)")
+	press(t, tt, ui.RoleListItem, "Fahrenheit (°F)")
 	if s := f.last(t); s.WeatherCity != "Ipoh" || s.TemperatureUnit != settings.Fahrenheit {
 		t.Errorf("city %q, unit %q", s.WeatherCity, s.TemperatureUnit)
 	}
@@ -72,20 +72,5 @@ func TestKeepsACityThatCouldNotBeSaved(t *testing.T) {
 	typeInto(t, tt, "Weather city", "", true)
 	if _, ok := tt.AccessByRole(ui.RoleAlert, ""); ok {
 		t.Errorf("the refusal stays; texts %q", tt.Texts())
-	}
-}
-
-// The change that mygo reports in the frame after an Enter commit, for
-// typing that came in the same frame, does not undo the commit.
-func TestAChangeAlreadyCommittedKeepsTheCommit(t *testing.T) {
-	f := textField{draft: "Ipoh", committed: "Ipoh", held: true, notice: "Not saved. No disk."}
-	f.changed()
-	if f.editing || !f.held || f.notice == "" {
-		t.Errorf("the commit was undone: %+v", f)
-	}
-	f.draft = "Ipoh2"
-	f.changed()
-	if !f.editing || f.held || f.notice != "" {
-		t.Errorf("a new edit kept the commit: %+v", f)
 	}
 }

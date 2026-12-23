@@ -305,15 +305,20 @@ func name(s *search.Snapshot, id core.ID) string {
 }
 
 // HotkeyOff is the warning for a hotkey that did not register at startup.
-// It names the result, and apps and files, not scanned yet, by their path.
 func HotkeyOff(s *search.Snapshot, id core.ID, err error) string {
-	title := string(id)
+	return fmt.Sprintf("The hotkey of %s is off. %v Use Set Hotkey in its actions, or remove it in Settings > Search.", TitleOf(s, id), err)
+}
+
+// TitleOf names the result with id: by its title, or by the key in its ID,
+// such as an app's path, while its source is not scanned yet.
+func TitleOf(s *search.Snapshot, id core.ID) string {
 	if found, ok := search.Resolve(s, id); ok {
-		title = found.Title
-	} else if _, key, ok := core.ParseID(id); ok {
-		title = key
+		return found.Title
 	}
-	return fmt.Sprintf("The hotkey of %s is off. %v Use Set Hotkey in its actions, or remove it in Settings > Search.", title, err)
+	if _, key, ok := core.ParseID(id); ok {
+		return key
+	}
+	return string(id)
 }
 
 // hotkeyAction is the main action of the result with id. Until a source is

@@ -31,10 +31,7 @@ type fakeHUDWindow struct{ calls []string }
 func (w *fakeHUDWindow) Update(fn func())     { fn() }
 func (w *fakeHUDWindow) SetPosition(x, y int) { w.calls = append(w.calls, "position") }
 func (w *fakeHUDWindow) ShowInactive()        { w.calls = append(w.calls, "show inactive") }
-func (w *fakeHUDWindow) SetIgnoreMouseEvents(ignore bool) {
-	w.calls = append(w.calls, "pass the pointer")
-}
-func (w *fakeHUDWindow) Hide() { w.calls = append(w.calls, "hide") }
+func (w *fakeHUDWindow) Hide()                { w.calls = append(w.calls, "hide") }
 
 // fakeTimers holds what hud.after was asked to run.
 type fakeTimers struct{ due []func() }
@@ -58,16 +55,16 @@ func TestTheMessageShowsWithoutFocusFadesAndHides(t *testing.T) {
 	if !tt.HasText("Copied") {
 		t.Errorf("texts %q", tt.Texts())
 	}
-	if want := []string{"position", "show inactive", "pass the pointer"}; !slices.Equal(w.calls, want) {
+	if want := []string{"position", "show inactive"}; !slices.Equal(w.calls, want) {
 		t.Errorf("calls %q, want %q", w.calls, want)
 	}
-	if h.fading {
+	if h.fading.Peek() {
 		t.Error("the message fades at once")
 	}
 	w.calls = nil
 	timers.run()
-	if !h.fading || !slices.Equal(w.calls, []string{"hide"}) {
-		t.Errorf("after its time: fading %v, calls %q", h.fading, w.calls)
+	if !h.fading.Peek() || !slices.Equal(w.calls, []string{"hide"}) {
+		t.Errorf("after its time: fading %v, calls %q", h.fading.Peek(), w.calls)
 	}
 }
 
@@ -82,10 +79,10 @@ func TestOnlyTheNewestMessageHidesThePanel(t *testing.T) {
 	for _, fn := range first {
 		fn()
 	}
-	if h.fading || len(w.calls) != 0 {
-		t.Errorf("the first message's timers acted on the second: fading %v, calls %q", h.fading, w.calls)
+	if h.fading.Peek() || len(w.calls) != 0 {
+		t.Errorf("the first message's timers acted on the second: fading %v, calls %q", h.fading.Peek(), w.calls)
 	}
-	if h.message != "Copied Path" {
-		t.Errorf("message %q", h.message)
+	if h.message.Peek() != "Copied Path" {
+		t.Errorf("message %q", h.message.Peek())
 	}
 }

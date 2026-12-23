@@ -6,84 +6,84 @@ import (
 	"strings"
 	"time"
 
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/jewei/tinydash/internal/ui/kit"
 )
 
 // weatherCard shows the weather of the city in Settings, or what keeps it
 // from showing, ported from src/launcher/Weather.tsx.
-func (m *Model) weatherCard(c *ui.Context, p kit.Palette, w Weather) {
-	card(c, p, "Weather", func() {
+func (m *Model) weatherCard(w Weather) {
+	card("Weather", func() {
 		// As tall in each state, so the cards below do not jump when the
 		// weather comes; the last line sits at the bottom, and a lone row
 		// in the middle.
-		justify := ui.SpaceBetween
+		justify := s.SpaceBetween
 		if w.State == WeatherNoCity || w.State == WeatherNotFound {
-			justify = ui.Center
+			justify = s.Center
 		}
-		ui.Column(c).MinHeight(weatherHeight).Gap(6).Justify(justify).Children(func() { m.weatherContent(c, p, w) })
+		ui.Column().Style(s.MinHeight(weatherHeight), s.Gap(6), s.Justify(justify)).Children(func() { m.weatherContent(w) })
 	})
 }
 
 // weatherHeight is the height of the ready card's content.
 const weatherHeight = 74
 
-func (m *Model) weatherContent(c *ui.Context, p kit.Palette, w Weather) {
-	note := func(text string) ui.Element { return ui.Text(c, text).FontSize(12).TextColor(p.Muted) }
+func (m *Model) weatherContent(w Weather) {
+	centered := s.Of(s.Gap(10), s.Align(s.Center))
 	// The keyboard stays in the search field, as with the pane's other
 	// buttons, for when the launcher stays open.
 	settingsButton := func() {
-		ui.Button(c, "Open Settings").OnClick(func() {
+		ui.Button("Open Settings").OnClick(func() {
 			m.openSettings()
 			m.focusInput()
 		})
 	}
+	city := func(name string) { ui.Text(name).Style(hintText, s.SingleLine(true)) }
 	switch w.State {
 	case WeatherReady:
-		now := c.Now()
-		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-			ui.Column(c).Grow(1).Shrink(1).Gap(2).Children(func() {
-				note(w.Place).SingleLine()
-				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(s.Gap(12), s.Align(s.Center)).Children(func() {
+			ui.Column().Style(s.Grow(1), s.Shrink(1), s.Gap(2)).Children(func() {
+				city(w.Place)
+				ui.Row().Style(centered).Children(func() {
 					temperature := p.Ink
 					if w.Offline {
 						temperature = p.Muted
 					}
-					ui.Text(c, strconv.Itoa(w.Temperature)+"°").Font(kit.DisplayFont).FontSize(34).TextColor(temperature).FontFeatures("tnum")
-					ui.Column(c).Shrink(1).Children(func() {
-						ui.Text(c, w.Condition).FontWeight(600).TextColor(p.Ink)
-						note(highLow(w))
+					ui.Text(strconv.Itoa(w.Temperature)+"°").Style(s.Font(kit.DisplayFont), s.FontSize(34), s.TextColor(temperature), s.FontFeatures("tnum"))
+					ui.Column().Style(s.Shrink(1)).Children(func() {
+						ui.Text(w.Condition).Style(s.FontWeight(600), s.TextColor(p.Ink))
+						ui.Text(highLow(w)).Style(hintText)
 					})
 				})
 			})
-			ui.Image(c, weatherIcon(p, w.Icon)).Width(36).Height(36)
+			ui.Image(weatherIcons[w.Icon]).Style(s.Width(36), s.Height(36))
 		})
-		if w.Offline {
-			note("Offline · updated " + ago(w.UpdatedAt, now))
-			// A new frame as the minute since the download turns.
-			c.After(time.Minute - now.Sub(w.UpdatedAt)%time.Minute)
-		} else {
-			note("Updated " + w.UpdatedAt.Format("15:04"))
+		if !w.Offline {
+			ui.Text("Updated " + w.UpdatedAt.Format("15:04")).Style(hintText)
+			return
 		}
+		now := m.clock(func(now time.Time) time.Duration { return time.Minute - now.Sub(w.UpdatedAt)%time.Minute })
+		ui.Text(func() string { return "Offline · updated " + ago(w.UpdatedAt, now.Get()) }).Style(hintText)
 	case WeatherLoading:
-		note(w.City).SingleLine()
-		note("Getting the weather…").Role(ui.RoleStatus)
+		city(w.City)
+		ui.Text("Getting the weather…").Role(ui.RoleStatus).Style(hintText)
 	case WeatherNoCity:
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			ui.Image(c, weatherIcon(p, "partlyDay")).Width(28).Height(28)
-			ui.Text(c, "Set a city in Settings.").TextColor(p.Ink).Grow(1)
+		ui.Row().Style(centered).Children(func() {
+			ui.Image(weatherIcons["partlyDay"]).Style(s.Width(28), s.Height(28))
+			ui.Text("Set a city in Settings.").Style(s.TextColor(p.Ink), s.Grow(1))
 			settingsButton()
 		})
 	case WeatherNotFound:
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row().Style(centered).Children(func() {
 			// A long city that is one word, as some towns are, ends in an
 			// ellipsis on the second line, and leaves the button its room.
-			ui.Text(c, "No place is named “"+w.City+"”.").TextColor(p.Ink).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
+			ui.Text("No place is named “"+w.City+"”.").Style(s.TextColor(p.Ink), s.Grow(1), s.Shrink(1), s.MinWidth(0), s.MaxLines(2))
 			settingsButton()
 		})
 	case WeatherFailed:
-		note(w.City).SingleLine()
-		note("Could not get the weather. " + w.Message)
+		city(w.City)
+		ui.Text("Could not get the weather. " + w.Message).Style(hintText)
 	}
 }
 
@@ -113,19 +113,11 @@ func ago(t, now time.Time) string {
 	}
 }
 
-// weatherIcons are the Solid app's weather pictures on a 24-unit grid, for
-// the light and the dark palette: the sun and the moon in the accent
-// color, clouds filled so a sun behind them stays hidden, and rain and
-// snow in green.
-var weatherIcons = map[bool]map[string]*ui.SVG{
-	false: weatherIconSet(kit.Light, ui.Hex("#4f7a63")),
-	true:  weatherIconSet(kit.Dark, ui.Hex("#9fcfb0")),
-}
-
-// weatherIcon is the picture name in the palette p.
-func weatherIcon(p kit.Palette, name string) *ui.SVG { return weatherIcons[p == kit.Dark][name] }
-
-func weatherIconSet(p kit.Palette, drop ui.Color) map[string]*ui.SVG {
+// weatherIcons are the Solid app's weather pictures on a 24-unit grid: the
+// sun and the moon in the accent color, clouds filled so a sun behind them
+// stays hidden, and rain and snow in green. Each holds the colors of the
+// light and the dark theme, and follows the window's.
+var weatherIcons = func() map[string]*ui.SVG {
 	const (
 		rainCloud  = "M7 14h10.5a4 4 0 0 0 .4-7.98A6 6 0 0 0 6.3 7.2 3.5 3.5 0 0 0 7 14z"
 		smallCloud = "M9 20.5h8.5a3.6 3.6 0 0 0 .3-7.18A5.2 5.2 0 0 0 8 14.3 3.1 3.1 0 0 0 9 20.5z"
@@ -147,14 +139,18 @@ func weatherIconSet(p kit.Palette, drop ui.Color) map[string]*ui.SVG {
 		"thunder": cloud(rainCloud) + `<path class="sun" d="M13 15.2l-2.6 4h3.4l-2 3.6"/>`,
 		"snow":    cloud(rainCloud) + `<path class="drop flake" d="M8.5 17.6v.01M12 18.6v.01M15.5 17.6v.01M10.2 21.2v.01M13.8 21.2v.01"/>`,
 	}
-	style := strings.NewReplacer("ACCENT", hex(p.Accent), "PAPER", hex(p.Paper), "MUTED", hex(p.Muted), "DROP", hex(drop)).Replace(
-		`.sun{stroke:ACCENT}.thin{stroke-width:1.4}.cloud{fill:PAPER;stroke:MUTED}.faint{fill:none;opacity:.65}.drop{stroke:DROP}.flake{stroke-width:2.4}`)
+	colors := func(p kit.Palette) string {
+		return strings.NewReplacer("ACCENT", hex(p.Accent), "PAPER", hex(p.Paper), "MUTED", hex(p.Muted), "DROP", hex(p.Calm)).Replace(
+			`.sun{stroke:ACCENT}.cloud{fill:PAPER;stroke:MUTED}.faint{fill:none}.drop{stroke:DROP}`)
+	}
+	look := `.thin{stroke-width:1.4}.faint{opacity:.65}.flake{stroke-width:2.4}` + colors(kit.Light) +
+		`@media (prefers-color-scheme:dark){` + colors(kit.Dark) + `}`
 	out := make(map[string]*ui.SVG, len(shapes))
 	for name, shape := range shapes {
 		out[name] = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><style>` +
-			style + `</style>` + shape + `</svg>`))
+			look + `</style>` + shape + `</svg>`))
 	}
 	return out
-}
+}()
 
-func hex(c ui.Color) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }
+func hex(c s.Color) string { return fmt.Sprintf("#%02x%02x%02x", c.R, c.G, c.B) }

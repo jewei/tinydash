@@ -19,12 +19,12 @@ func TestKeymap(t *testing.T) {
 		before func(*Model)
 		want   func(*Model, *fake) bool
 	}{
-		{"Down moves down", 0, ui.KeyDown, false, nil, func(m *Model, _ *fake) bool { return m.selected == 1 }},
-		{"a held Down keeps moving", 0, ui.KeyDown, true, nil, func(m *Model, _ *fake) bool { return m.selected == 1 }},
-		{"Down stops at the last row", 0, ui.KeyDown, false, func(m *Model) { m.selected = 2 }, func(m *Model, _ *fake) bool { return m.selected == 2 }},
-		{"Up moves up", 0, ui.KeyUp, false, func(m *Model) { m.selected = 2 }, func(m *Model, _ *fake) bool { return m.selected == 1 }},
-		{"Up on the first row brings back a search", 0, ui.KeyUp, false, func(m *Model) { m.history = []string{"saf"} }, func(m *Model, _ *fake) bool { return m.query == "saf" }},
-		{"a held Up brings back nothing", 0, ui.KeyUp, true, func(m *Model) { m.history = []string{"saf"} }, func(m *Model, _ *fake) bool { return m.query == "" }},
+		{"Down moves down", 0, ui.KeyDown, false, nil, func(m *Model, _ *fake) bool { return m.selected.Peek() == 1 }},
+		{"a held Down keeps moving", 0, ui.KeyDown, true, nil, func(m *Model, _ *fake) bool { return m.selected.Peek() == 1 }},
+		{"Down stops at the last row", 0, ui.KeyDown, false, func(m *Model) { m.selected.Set(2) }, func(m *Model, _ *fake) bool { return m.selected.Peek() == 2 }},
+		{"Up moves up", 0, ui.KeyUp, false, func(m *Model) { m.selected.Set(2) }, func(m *Model, _ *fake) bool { return m.selected.Peek() == 1 }},
+		{"Up on the first row brings back a search", 0, ui.KeyUp, false, func(m *Model) { m.history = []string{"saf"} }, func(m *Model, _ *fake) bool { return m.query.Peek() == "saf" }},
+		{"a held Up brings back nothing", 0, ui.KeyUp, true, func(m *Model) { m.history = []string{"saf"} }, func(m *Model, _ *fake) bool { return m.query.Peek() == "" }},
 		{"Enter runs the main action", 0, ui.KeyEnter, false, nil, func(_ *Model, f *fake) bool {
 			return len(f.runs) == 1 && f.runs[0] == ran{safari.Actions[0].Action, safari.ID}
 		}},
@@ -36,18 +36,18 @@ func TestKeymap(t *testing.T) {
 			return len(f.runs) == 1 && f.runs[0] == ran{notes.Actions[0].Action, notes.ID}
 		}},
 		{"Mod+9 past the rows runs nothing", ui.Cmd, ui.Key9, false, nil, func(_ *Model, f *fake) bool { return len(f.runs) == 0 }},
-		{"Tab goes to the next tab", 0, ui.KeyTab, false, nil, func(m *Model, _ *fake) bool { return m.category == core.CategoryApps }},
-		{"Shift+Tab goes round to the last tab", ui.Shift, ui.KeyTab, false, nil, func(m *Model, _ *fake) bool { return m.category == core.CategorySystem }},
-		{"Mod+K opens the actions menu", ui.Cmd, ui.KeyK, false, nil, func(m *Model, _ *fake) bool { return m.menu != nil }},
-		{"Mod+Backspace deletes a clipboard entry", ui.Cmd, ui.KeyBackspace, false, func(m *Model) { m.selected = 2 }, func(_ *Model, f *fake) bool {
+		{"Tab goes to the next tab", 0, ui.KeyTab, false, nil, func(m *Model, _ *fake) bool { return m.category.Peek() == core.CategoryApps }},
+		{"Shift+Tab goes round to the last tab", ui.Shift, ui.KeyTab, false, nil, func(m *Model, _ *fake) bool { return m.category.Peek() == core.CategorySystem }},
+		{"Mod+K opens the actions menu", ui.Cmd, ui.KeyK, false, nil, func(m *Model, _ *fake) bool { return m.menu.Peek() != nil }},
+		{"Mod+Backspace deletes a clipboard entry", ui.Cmd, ui.KeyBackspace, false, func(m *Model) { m.selected.Set(2) }, func(_ *Model, f *fake) bool {
 			return len(f.runs) == 1 && f.runs[0] == ran{core.DeleteClip{ID: 1}, ""}
 		}},
 		{"Mod+, opens Settings", ui.Cmd, ui.KeyComma, false, nil, func(_ *Model, f *fake) bool {
 			return len(f.runs) == 1 && f.runs[0] == ran{core.OpenSettings{}, ""}
 		}},
-		{"Escape hides with the query kept", 0, ui.KeyEscape, false, func(m *Model) { m.setQuery("saf") }, func(m *Model, f *fake) bool { return m.query == "saf" && f.hidden == 1 }},
+		{"Escape hides with the query kept", 0, ui.KeyEscape, false, func(m *Model) { m.setQuery("saf") }, func(m *Model, f *fake) bool { return m.query.Peek() == "saf" && f.hidden == 1 }},
 		{"Escape on an empty query hides", 0, ui.KeyEscape, false, nil, func(_ *Model, f *fake) bool { return f.hidden == 1 }},
-		{"Escape closes the menu first", 0, ui.KeyEscape, false, func(m *Model) { m.setQuery("saf"); m.openMenu() }, func(m *Model, _ *fake) bool { return m.menu == nil && m.query == "saf" }},
+		{"Escape closes the menu first", 0, ui.KeyEscape, false, func(m *Model) { m.setQuery("saf"); m.openMenu() }, func(m *Model, _ *fake) bool { return m.menu.Peek() == nil && m.query.Peek() == "saf" }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFake(always(safari, notes, clip))
@@ -60,7 +60,7 @@ func TestKeymap(t *testing.T) {
 			}
 			if !c.want(m, f) {
 				t.Errorf("selected %d, query %q, category %q, menu %v, runs %+v, hidden %d",
-					m.selected, m.query, m.category, m.menu != nil, f.runs, f.hidden)
+					m.selected.Peek(), m.query.Peek(), m.category.Peek(), m.menu.Peek() != nil, f.runs, f.hidden)
 			}
 		})
 	}
@@ -115,7 +115,7 @@ func TestHistoryKeepsEachQueryOnceUpToTheLimit(t *testing.T) {
 }
 
 func TestMenuFilterMatchesEveryWord(t *testing.T) {
-	mn := &menu{items: []menuItem{{label: "Show in Finder"}, {label: "Open"}, {label: "Quit TinyDash"}}}
+	items := []*menuItem{{label: "Show in Finder"}, {label: "Open"}, {label: "Quit TinyDash"}}
 	for filter, want := range map[string][]string{
 		"":            {"Show in Finder", "Open", "Quit TinyDash"},
 		"show":        {"Show in Finder"},
@@ -124,9 +124,8 @@ func TestMenuFilterMatchesEveryWord(t *testing.T) {
 		"open finder": nil,
 		"zzz":         nil,
 	} {
-		mn.filter = filter
 		var got []string
-		for _, item := range mn.visible() {
+		for _, item := range matching(items, filter) {
 			got = append(got, item.label)
 		}
 		if len(got) != len(want) || (len(got) > 0 && got[0] != want[0]) {
@@ -141,31 +140,31 @@ func TestArrowsChooseTheMenuItemEnterRuns(t *testing.T) {
 	f := newFake(always(safari))
 	m, tt := open(t, f)
 	tt.Key(ui.Cmd, ui.KeyK)
-	last := len(m.menu.visible()) - 1
+	last := len(m.menu.Peek().visible.Peek()) - 1
 	tt.Key(0, ui.KeyUp)
-	if m.menu.active != 0 {
-		t.Fatalf("Up on the first item moved to %d", m.menu.active)
+	if m.menu.Peek().active.Peek() != 0 {
+		t.Fatalf("Up on the first item moved to %d", m.menu.Peek().active.Peek())
 	}
 	for range last + 3 {
 		tt.Key(0, ui.KeyDown)
 	}
-	if m.menu.active != last {
-		t.Fatalf("Down past the last item reached %d, want %d", m.menu.active, last)
+	if m.menu.Peek().active.Peek() != last {
+		t.Fatalf("Down past the last item reached %d, want %d", m.menu.Peek().active.Peek(), last)
 	}
 	for range last - 1 {
 		tt.Key(0, ui.KeyUp)
 	}
 	tt.Key(0, ui.KeyEnter)
 	wantRuns(t, f, ran{safari.Actions[1].Action, ""})
-	if m.menu != nil {
+	if m.menu.Peek() != nil {
 		t.Error("the menu stayed open after Enter")
 	}
 
 	tt.Key(ui.Cmd, ui.KeyK)
 	tt.Key(0, ui.KeyDown)
 	tt.Type("open")
-	if m.menu.active != 0 {
-		t.Fatalf("a filter kept item %d", m.menu.active)
+	if m.menu.Peek().active.Peek() != 0 {
+		t.Fatalf("a filter kept item %d", m.menu.Peek().active.Peek())
 	}
 	tt.Key(0, ui.KeyEnter)
 	wantRuns(t, f, ran{safari.Actions[1].Action, ""}, ran{safari.Actions[0].Action, safari.ID})

@@ -29,7 +29,7 @@ func agenda(now time.Time) *UpNext {
 
 func TestShowsUpNextAndOpensTheAppOfAnItem(t *testing.T) {
 	f := newFake(always())
-	f.widgets = Widgets{UpNext: agenda(time.Now())}
+	f.widgets = Widgets{UpNext: agenda(testStart)}
 	_, tt := showLauncher(t, f)
 	if _, ok := tt.AccessByRole(ui.RoleGroup, "Up Next"); !ok || !hasPane(tt) {
 		t.Fatalf("no Up Next; texts %q", tt.Texts())
@@ -54,7 +54,7 @@ func TestSaysWhyUpNextCannotShowAndAsksForAccess(t *testing.T) {
 	f.widgets = Widgets{UpNext: &UpNext{
 		Problems:  []string{"TinyDash needs your permission to read your calendars and reminders."},
 		Ask:       &allowAccess,
-		ChangesAt: time.Now().Add(time.Hour),
+		ChangesAt: testStart.Add(time.Hour),
 	}}
 	_, tt := showLauncher(t, f)
 	if !tt.HasText("TinyDash needs your permission to read your calendars and reminders.") || tt.HasText("Nothing else today") {
@@ -66,7 +66,7 @@ func TestSaysWhyUpNextCannotShowAndAsksForAccess(t *testing.T) {
 
 func TestSaysWhenNothingElseIsOnToday(t *testing.T) {
 	f := newFake(always())
-	f.widgets = Widgets{UpNext: &UpNext{ChangesAt: time.Now().Add(time.Hour)}}
+	f.widgets = Widgets{UpNext: &UpNext{ChangesAt: testStart.Add(time.Hour)}}
 	_, tt := showLauncher(t, f)
 	if !tt.HasText("Nothing else today") {
 		t.Errorf("texts %q", tt.Texts())
@@ -76,13 +76,13 @@ func TestSaysWhenNothingElseIsOnToday(t *testing.T) {
 // The actions menu lists each Up Next action once, while the pane shows.
 func TestListsEachUpNextActionInTheActionsMenu(t *testing.T) {
 	f := newFake(always())
-	u := agenda(time.Now())
+	u := agenda(testStart)
 	u.Ask = &allowAccess
 	f.widgets = Widgets{UpNext: u}
 	m, tt := showLauncher(t, f)
 	tt.Key(ui.Cmd, ui.KeyK)
 	var labels []string
-	for _, item := range m.menu.items {
+	for _, item := range m.menu.Peek().items {
 		if item.label == "Open Calendar" || item.label == "Open Reminders" || item.label == "Allow Access" {
 			labels = append(labels, item.label)
 		}
@@ -96,7 +96,7 @@ func TestListsEachUpNextActionInTheActionsMenu(t *testing.T) {
 	// A typed query hides the pane, and its actions with it.
 	tt.Type("x")
 	tt.Key(ui.Cmd, ui.KeyK)
-	for _, item := range m.menu.items {
+	for _, item := range m.menu.Peek().items {
 		if item.label == "Open Calendar" {
 			t.Error("the menu offers Up Next without the pane")
 		}
@@ -159,7 +159,7 @@ func TestLoadsUpNextAgainWhenItChangesWhileTheLauncherShows(t *testing.T) {
 // A slow load is not started again on each frame once Up Next changed.
 func TestWaitsForASlowLoadBeforeLoadingUpNextAgain(t *testing.T) {
 	f := newFake(always())
-	f.widgets = Widgets{UpNext: agenda(time.Now())}
+	f.widgets = Widgets{UpNext: agenda(testStart)}
 	m, tt := showLauncher(t, f)
 	f.holdWidgets = true
 	tt.Advance(time.Hour)
@@ -187,12 +187,12 @@ func TestLoadsAgainOnShowAfterAHideDroppedASlowLoad(t *testing.T) {
 		t.Fatalf("%d loads run at once", len(f.loading))
 	}
 	f.loading[0](Widgets{UpNext: agenda(tt.Now())})
-	if len(f.loading) != 2 || m.widgets.UpNext != nil {
-		t.Fatalf("%d loads after the dropped one ended; it showed %+v", len(f.loading), m.widgets)
+	if len(f.loading) != 2 || m.widgets.Peek().UpNext != nil {
+		t.Fatalf("%d loads after the dropped one ended; it showed %+v", len(f.loading), m.widgets.Peek())
 	}
 	f.loading[1](Widgets{Clocks: true})
 	tt.Frame()
-	if m.widgets.UpNext != nil || !m.widgets.Clocks || len(f.loading) != 2 {
-		t.Errorf("widgets %+v after %d loads", m.widgets, len(f.loading))
+	if m.widgets.Peek().UpNext != nil || !m.widgets.Peek().Clocks || len(f.loading) != 2 {
+		t.Errorf("widgets %+v after %d loads", m.widgets.Peek(), len(f.loading))
 	}
 }

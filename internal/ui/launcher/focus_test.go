@@ -56,11 +56,11 @@ func TestThePaneScrollsAndTheNoteFillsTheRoomLeft(t *testing.T) {
 	tt.Frame()
 	pane, _ := tt.AccessByRole(ui.RoleRegion, "Widgets")
 	timer, _ := tt.AccessByRole(ui.RoleGroup, "Focus timer")
-	if timer.Bounds.H < 120 {
-		t.Errorf("the timer card shrank to %v high in a full pane %+v", timer.Bounds.H, pane.Bounds)
+	if timer.UnclippedBounds.H < 120 {
+		t.Errorf("the timer card shrank to %v high in a full pane %+v", timer.UnclippedBounds.H, pane.Bounds)
 	}
 	color, _ := tt.AccessByRole(ui.RoleGroup, "Color on the clipboard")
-	if hsl, ok := tt.Find("hsl(164, 41%, 31%)"); !ok || hsl.Y+hsl.H > color.Bounds.Y+color.Bounds.H {
+	if hsl, ok := tt.Find("hsl(164, 41%, 31%)"); !ok || hsl.Y+hsl.H > color.UnclippedBounds.Y+color.UnclippedBounds.H {
 		t.Errorf("the color card %+v cuts its HSL row %+v", color.Bounds, hsl)
 	}
 
@@ -334,12 +334,12 @@ func TestTheMenuListsTheTimersActions(t *testing.T) {
 	m, tt := showTimer(t, f, running)
 	tt.Key(ui.Cmd, ui.KeyK)
 	var labels []string
-	for _, item := range m.menu.items {
+	for _, item := range m.menu.Peek().items {
 		labels = append(labels, item.label)
 	}
 	pause := slices.Index(labels, "Pause Timer")
 	if pause <= slices.Index(labels, safari.Actions[0].Label) || labels[pause+1] != "Reset Timer" ||
-		!slices.Equal(m.menu.items[pause].keys, []string{modKey, "P"}) || m.menu.items[pause+1].keys != nil {
+		!slices.Equal(m.menu.Peek().items[pause].keys, []string{modKey, "P"}) || m.menu.Peek().items[pause+1].keys != nil {
 		t.Fatalf("menu %q", labels)
 	}
 	chooseItem(t, tt, "Reset Timer")
@@ -350,12 +350,12 @@ func TestTheMenuListsTheTimersActions(t *testing.T) {
 	// On another tab the pane is gone, and so are its actions.
 	tt.Key(0, ui.KeyTab)
 	tt.Key(ui.Cmd, ui.KeyK)
-	for _, item := range m.menu.items {
+	for _, item := range m.menu.Peek().items {
 		if item.label == "Pause Timer" {
-			t.Errorf("the menu lists a hidden timer's action on %s", m.category)
+			t.Errorf("the menu lists a hidden timer's action on %s", m.category.Peek())
 		}
 	}
-	if m.category == core.CategoryAll {
+	if m.category.Peek() == core.CategoryAll {
 		t.Error("Tab did not leave All")
 	}
 }
@@ -392,8 +392,8 @@ func TestTheJSONViewCoversTheTimersActions(t *testing.T) {
 
 func menuLabels(m *Model) []string {
 	var labels []string
-	if m.menu != nil {
-		for _, item := range m.menu.items {
+	if m.menu.Peek() != nil {
+		for _, item := range m.menu.Peek().items {
 			labels = append(labels, item.label)
 		}
 	}
@@ -403,7 +403,7 @@ func menuLabels(m *Model) []string {
 // Every text of the timer stays inside its card, also in a narrow pane and
 // with the longest labels.
 func TestTheFocusTimerTextStaysInItsCard(t *testing.T) {
-	for _, width := range []int{760, 560} {
+	for _, width := range []float32{760, 560} {
 		f := newFake(always())
 		m := New(f)
 		tt := ui.NewTester(m.View, width, 480)
@@ -420,11 +420,11 @@ func TestTheFocusTimerTextStaysInItsCard(t *testing.T) {
 		for _, text := range []string{"Short break · Paused", "119:59", "Resume Timer", "Skip Break", "Reset Timer", "Session 8 of 8", "P"} {
 			r, ok := tt.Find(text)
 			if !ok {
-				t.Errorf("width %d: no %q", width, text)
+				t.Errorf("width %v: no %q", width, text)
 				continue
 			}
 			if r.X < card.Bounds.X || r.Y < card.Bounds.Y || r.X+r.W > card.Bounds.X+card.Bounds.W || r.Y+r.H > card.Bounds.Y+card.Bounds.H {
-				t.Errorf("width %d: %q at %+v is outside the card at %+v", width, text, r, card.Bounds)
+				t.Errorf("width %v: %q at %+v is outside the card at %+v", width, text, r, card.Bounds)
 			}
 		}
 	}

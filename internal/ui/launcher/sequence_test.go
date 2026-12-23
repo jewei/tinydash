@@ -112,10 +112,10 @@ func runRecorder(pauseRefuses, resumeRefuses bool, seq []int) string {
 		trail = append(trail, name)
 		calls := len(f.paused)
 		runs := len(f.runs)
-		before := m.hotkey
+		before := m.hotkey.Peek()
 		do()
-		if m.hotkey != before || m.hotkey != dialog {
-			dialog, now = m.hotkey, attempt{}
+		if m.hotkey.Peek() != before || m.hotkey.Peek() != dialog {
+			dialog, now = m.hotkey.Peek(), attempt{}
 			current++
 		}
 		if len(f.runs) > runs {
@@ -139,7 +139,7 @@ func runRecorder(pauseRefuses, resumeRefuses bool, seq []int) string {
 	watch("open", open)
 	for _, e := range seq {
 		ev := recorderEvent(e)
-		d := m.hotkey
+		d := m.hotkey.Peek()
 		switch ev {
 		case evClick:
 			if d == nil {
@@ -150,7 +150,7 @@ func runRecorder(pauseRefuses, resumeRefuses bool, seq []int) string {
 					m.stopRecording("")
 					return
 				}
-				busy := m.savingHotkey && m.savingFor != d
+				busy := m.savingHotkey.Peek() && m.savingFor != d
 				m.startRecording()
 				if d.rec.On() || now.pauseRefused || busy {
 					current++
@@ -192,7 +192,7 @@ func runRecorder(pauseRefuses, resumeRefuses bool, seq []int) string {
 					f.finish(nil)
 				}
 			})
-			if ev == evRefused && of == current && m.hotkey == dialog {
+			if ev == evRefused && of == current && m.hotkey.Peek() == dialog {
 				now.saveRefused = true
 			}
 		case evReopen:
@@ -211,14 +211,14 @@ func runRecorder(pauseRefuses, resumeRefuses bool, seq []int) string {
 func checkRecorder(m *Model, f *fake, now attempt, pauseRefuses, resumeRefuses bool) string {
 	// A refused pause leaves the shortcuts on.
 	paused := len(f.paused) > 0 && f.paused[len(f.paused)-1] && !pauseRefuses
-	recording := m.hotkey != nil && m.hotkey.rec.On()
-	if want := recording || m.savingHotkey; paused != want {
-		return fmt.Sprintf("shortcuts paused %v, want %v (recording %v, saving %v)", paused, want, recording, m.savingHotkey)
+	recording := m.hotkey.Peek() != nil && m.hotkey.Peek().rec.On()
+	if want := recording || m.savingHotkey.Peek(); paused != want {
+		return fmt.Sprintf("shortcuts paused %v, want %v (recording %v, saving %v)", paused, want, recording, m.savingHotkey.Peek())
 	}
-	if m.hotkey == nil {
+	if m.hotkey.Peek() == nil {
 		return ""
 	}
-	got := m.hotkey.rec.Err()
+	got := m.hotkey.Peek().rec.Err()
 	var want string
 	switch {
 	case recording:

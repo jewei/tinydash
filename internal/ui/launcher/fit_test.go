@@ -45,7 +45,7 @@ func TestEveryCardKeepsItsTextInside(t *testing.T) {
 	weather := func(w Weather) Widgets { return Widgets{Weather: &w} }
 	for _, c := range []struct {
 		name, group string
-		role        ui.Role
+		role        ui.AccessRole
 		widgets     Widgets
 		// json opens the full JSON view, which takes the pane's place.
 		json bool
@@ -90,7 +90,7 @@ func TestEveryCardKeepsItsTextInside(t *testing.T) {
 			f := newFake(always())
 			f.widgets = c.widgets
 			m, tt := open(t, f)
-			tt.SetSize(880, 560)
+			tt.Resize(880, 560)
 			m.Show("")
 			tt.Frame()
 			if c.json {
@@ -121,8 +121,8 @@ func TestEveryCardKeepsItsTextInside(t *testing.T) {
 			// name ("Up Next", "Clipboard JSON") gives the card's box, so
 			// it goes unmeasured: both are short constant words.
 			box := func(text string) (ui.Rect, bool) {
-				if a, ok := tt.Access(text); ok {
-					return a.Bounds, true
+				if a, ok := tt.AccessNamed(text); ok {
+					return a.UnclippedBounds, true
 				}
 				return tt.Find(text)
 			}

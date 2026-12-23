@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo"
+
 	"github.com/jewei/tinydash/internal/core"
 	"github.com/jewei/tinydash/internal/search"
 )
@@ -26,7 +28,7 @@ func newFakeRegistry(taken ...string) *fakeRegistry {
 	return r
 }
 
-func (r *fakeRegistry) Register(accelerator string, fn func()) error {
+func (r *fakeRegistry) RegisterWith(accelerator string, _ mygo.GlobalShortcutOptions, fn func()) error {
 	if r.taken[accelerator] || r.ours[accelerator] != nil {
 		return errors.New("the keys are taken")
 	}
@@ -38,6 +40,8 @@ func (r *fakeRegistry) Unregister(accelerator string) { delete(r.ours, accelerat
 
 func (r *fakeRegistry) held() []string { return slices.Sorted(maps.Keys(r.ours)) }
 
+func idAsTitle(id core.ID) string { return string(id) }
+
 // While the hotkey dialog records, the shortcuts are off, and the launcher
 // saves the keys it recorded then. Sync must still ask the OS for them, as
 // the Rust app's empty registry did, so keys another app holds fail now
@@ -45,7 +49,7 @@ func (r *fakeRegistry) held() []string { return slices.Sorted(maps.Keys(r.ours))
 // ends.
 func TestAHotkeySyncedWhilePausedIsStillCheckedWithTheOS(t *testing.T) {
 	os := newFakeRegistry("Alt+N")
-	s := &shortcuts{os: os, run: func(core.ID) {}}
+	s := &shortcuts{os: os, title: idAsTitle, run: func(core.ID) {}}
 	notes, safari := core.ID("app:notes"), core.ID("app:safari")
 	if err := s.pause(true); err != nil {
 		t.Fatal(err)
@@ -74,7 +78,7 @@ func TestAHotkeySyncedWhilePausedIsStillCheckedWithTheOS(t *testing.T) {
 // the same advice as any refused keys.
 func TestResumingSaysWhichKeysTheOSRefused(t *testing.T) {
 	os := newFakeRegistry()
-	s := &shortcuts{os: os, toggle: func() {}, run: func(core.ID) {}}
+	s := &shortcuts{os: os, title: idAsTitle, toggle: func() {}, run: func(core.ID) {}}
 	if err := s.setLauncher("Control+Shift+Space"); err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +99,7 @@ func TestResumingSaysWhichKeysTheOSRefused(t *testing.T) {
 func TestRefusedKeysAreTriedAgainByTheNextResume(t *testing.T) {
 	for _, at := range []string{"startup", "resume"} {
 		os := newFakeRegistry()
-		s := &shortcuts{os: os, toggle: func() {}, run: func(core.ID) {}}
+		s := &shortcuts{os: os, title: idAsTitle, toggle: func() {}, run: func(core.ID) {}}
 		notes := core.ID("app:notes")
 		wanted := search.NewHotkeys(map[core.ID]string{notes: "Alt+N"})
 		if at == "startup" {
@@ -128,7 +132,7 @@ func TestRefusedKeysAreTriedAgainByTheNextResume(t *testing.T) {
 // A sync with the same hotkeys tries a refused one again.
 func TestRefusedHotkeysAreTriedAgainByTheNextSync(t *testing.T) {
 	os := newFakeRegistry("Alt+N")
-	s := &shortcuts{os: os, run: func(core.ID) {}}
+	s := &shortcuts{os: os, title: idAsTitle, run: func(core.ID) {}}
 	wanted := search.NewHotkeys(map[core.ID]string{"app:notes": "Alt+N"})
 	if failed := s.sync(wanted); len(failed) != 1 {
 		t.Fatalf("failed %v, want Alt+N", failed)
@@ -147,7 +151,7 @@ func TestRefusedHotkeysAreTriedAgainByTheNextSync(t *testing.T) {
 // saved, is logged, and is tried again at the next resume or sync.
 func TestAResumeReportsOnlyTheLauncherShortcut(t *testing.T) {
 	os := newFakeRegistry("Alt+N")
-	s := &shortcuts{os: os, toggle: func() {}, run: func(core.ID) {}}
+	s := &shortcuts{os: os, title: idAsTitle, toggle: func() {}, run: func(core.ID) {}}
 	s.sync(search.NewHotkeys(map[core.ID]string{"app:notes": "Alt+N"}))
 	if err := s.setLauncher("Control+Shift+Space"); err != nil {
 		t.Fatal(err)
