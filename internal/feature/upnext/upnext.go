@@ -241,9 +241,7 @@ func cut(text string, max int) string {
 }
 
 // subject is what a problem is about, in words, and where the privacy
-// settings list TinyDash for it. macOS 12 calls those settings System
-// Preferences > Security & Privacy, and later versions System Settings >
-// Privacy & Security, so the text names neither path.
+// settings list TinyDash for it.
 type subject struct{ words, place string }
 
 var (
