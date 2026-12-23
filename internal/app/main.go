@@ -97,6 +97,12 @@ func Main(opts Options) error {
 		return nil
 	}
 	mygo.App.SetName("TinyDash")
+	// mygo writes crash.log there when TinyDash crashes. Its own choice is
+	// one more folder, which --data-dir would not move. Start reports a
+	// folder that cannot be found.
+	if dirs, err := opts.folders(); err == nil {
+		mygo.App.SetPath(mygo.PathLogs, dirs.Data)
+	}
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
 	mygo.App.OnWindowAllClosed(func() {})
 	ctx, cancel := context.WithCancel(context.Background())

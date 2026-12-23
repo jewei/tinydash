@@ -60,6 +60,15 @@ type Options struct {
 	Launch Launch
 }
 
+// folders are where this run keeps its settings and data.
+func (o Options) folders() (platform.Dirs, error) {
+	dirs, err := platform.AppDirs(Identifier)
+	if o.DataDir != "" {
+		dirs.Config, dirs.Data = o.DataDir, o.DataDir
+	}
+	return dirs, err
+}
+
 // App is a running TinyDash.
 type App struct {
 	ctx      context.Context
@@ -108,12 +117,9 @@ type App struct {
 // ready (mygo.App.WhenReady). Problems that leave TinyDash usable become
 // warnings in the log; only missing data folders stop it.
 func Start(ctx context.Context, opts Options) (*App, error) {
-	dirs, err := platform.AppDirs(Identifier)
+	dirs, err := opts.folders()
 	if err != nil {
 		return nil, err
-	}
-	if opts.DataDir != "" {
-		dirs.Config, dirs.Data = opts.DataDir, opts.DataDir
 	}
 	// Registering the fonts takes as long as loading the data, and needs
 	// none of it: do both at once, and wait before the panel exists.
